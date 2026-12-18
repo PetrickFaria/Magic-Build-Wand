@@ -1,0 +1,506 @@
+package io.github.petrickfaria.buildwand;
+
+import com.mojang.logging.LogUtils;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.ForgeHooks;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.common.util.BlockSnapshot;
+import net.minecraftforge.event.ForgeEventFactory;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.event.level.ExplosionEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.eventbus.api.Event;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.items.ItemStackHandler;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+final class WandServer {
+    private static final int MAX_ACTIVE = 4;
+    private static final int MAX_HISTORIES = 4;
+    private static final int MAX_BLOCKS_PER_TICK = 128;
+    private static final int MAX_PROBES_PER_TICK = 2_048;
+    private static final long TICK_BUDGET_NS = 4_000_000;
+    private static final Map<UUID, Work> ACTIVE = new LinkedHashMap<>();
+    private static final Map<UUID, History> HISTORY = new LinkedHashMap<>();
+    private static final ThreadLocal<Boolean> POSTING_EVENT = ThreadLocal.withInitial(() -> false);
+
+    private WandServer() {}
+
+    static void activate(ServerPlayer player, BlockHitResult hit) {
+        if (player.isShiftKeyDown()) {
+            cancel(player);
+            return;
+        }
+        ItemStack wand = player.getMainHandItem();
+        if (!(wand.getItem() instanceof WandItem tier) || !canBuild(player)
+            || player.containerMenu != player.inventoryMenu || !reachable(player, hit.getBlockPos())) return;
+        if (ACTIVE.containsKey(player.getUUID()) || ACTIVE.size() >= MAX_ACTIVE) {
+            say(player, "busy");
+            return;
+        }
+        if (!player.isCreative() && WandItem.remaining(wand) == 0) {
+            say(player, "depleted");
+            return;
+        }
+        WandSettings settings = WandSettings.read(wand);
+        ServerLevel level = player.getLevel();
+        WandItem.Anchor anchor = WandItem.Anchor.get(wand, level);
+        if (settings.mode().twoPoints() && anchor == null) {
+            WandItem.Anchor.set(wand, level, hit.getBlockPos());
+            say(player, "anchor");
+            return;
+        }
+        ItemStack material = settings.operation() == Operation.DESTROY ? ItemStack.EMPTY
+            : Materials.choose(player, level.getBlockState(hit.getBlockPos()));
+        if (settings.operation() != Operation.DESTROY && (material.isEmpty()
+            || !Materials.supported(((BlockItem) material.getItem()).getBlock().defaultBlockState()))) {
+            say(player, "invalid_material");
+            return;
+        }
+        WandItem.Anchor.clear(wand);
+        BlockPos first = anchor == null ? hit.getBlockPos() : anchor.pos();
+        Iterator<BlockPos> positions = Selection.positions(level, settings, first, hit, player.getDirection());
+        ACTIVE.put(player.getUUID(), new Build(player, wand, tier.capacity, settings, material, hit, positions));
+    }
+
+    private static boolean reachable(ServerPlayer player, BlockPos pos) {
+        return player.getLevel().hasChunkAt(pos) && player.canInteractWith(pos, 1.0);
+    }
+
+    private static boolean canBuild(ServerPlayer player) {
+        GameType mode = player.gameMode.getGameModeForPlayer();
+        return player.isAlive() && (mode == GameType.SURVIVAL || mode == GameType.CREATIVE);
+    }
+
+    static boolean available(ServerPlayer player, BlockPos pos) {
+        ServerLevel level = player.getLevel();
+        return !level.isOutsideBuildHeight(pos) && level.getWorldBorder().isWithinBounds(pos)
+            && level.hasChunkAt(pos) && level.mayInteract(player, pos);
+    }
+
+    static void cancel(ServerPlayer player) {
+        WandItem.Anchor.clear(player.getMainHandItem());
+        Work work = ACTIVE.remove(player.getUUID());
+        if (work != null) work.finish(true);
+    }
+
+    static boolean busy(ServerPlayer player) {
+        return ACTIVE.containsKey(player.getUUID());
+    }
+
+    static void undo(ServerPlayer player) {
+        UUID id = player.getUUID();
+        if (ACTIVE.containsKey(id) || ACTIVE.size() >= MAX_ACTIVE) {
+            say(player, "busy");
+            return;
+        }
+        History history = HISTORY.get(id);
+        if (history == null || history.level != player.level || history.creative != player.isCreative() || !canBuild(player)) {
+            say(player, "undo_empty");
+            return;
+        }
+        HISTORY.remove(id);
+        ACTIVE.put(id, new Undo(player, history));
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void rightClick(PlayerInteractEvent.RightClickBlock event) {
+        if (event.getHand() == InteractionHand.MAIN_HAND && event.getItemStack().getItem() instanceof WandItem) {
+            event.setUseBlock(Event.Result.DENY);
+        }
+    }
+
+    @SubscribeEvent
+    public static void tick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || ACTIVE.isEmpty()) return;
+        long deadline = System.nanoTime() + TICK_BUDGET_NS;
+        int count = ACTIVE.size();
+        for (int i = 0; i < count && !ACTIVE.isEmpty() && System.nanoTime() < deadline; i++) {
+            var entry = ACTIVE.entrySet().iterator().next();
+            UUID id = entry.getKey();
+            Work job = entry.getValue();
+            ACTIVE.remove(id);
+            try {
+                if (!job.valid()) job.finish(true);
+                else if (job.step(deadline, MAX_BLOCKS_PER_TICK / count, MAX_PROBES_PER_TICK / count)) job.finish(false);
+                else ACTIVE.put(id, job);
+            } catch (RuntimeException error) {
+                LogUtils.getLogger().error("Build Wand operation halted", error);
+                job.finish(true);
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static void logout(PlayerEvent.PlayerLoggedOutEvent event) {
+        UUID id = event.getEntity().getUUID();
+        ACTIVE.remove(id);
+        HISTORY.remove(id);
+    }
+
+    @SubscribeEvent
+    public static void stopped(ServerStoppedEvent event) {
+        ACTIVE.clear();
+        HISTORY.clear();
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void externalBreak(BlockEvent.BreakEvent event) {
+        if (!POSTING_EVENT.get()) invalidate(event.getLevel(), event.getPos(), null);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void externalPlace(BlockEvent.EntityPlaceEvent event) {
+        if (POSTING_EVENT.get()) return;
+        if (event instanceof BlockEvent.EntityMultiPlaceEvent multi) {
+            for (BlockSnapshot snapshot : multi.getReplacedBlockSnapshots()) invalidate(event.getLevel(), snapshot.getPos(), null);
+        } else invalidate(event.getLevel(), event.getPos(), null);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void explosion(ExplosionEvent.Detonate event) {
+        for (BlockPos pos : event.getAffectedBlocks()) invalidate(event.getLevel(), pos, null);
+    }
+
+    private static void invalidate(Object level, BlockPos pos, History exclude) {
+        for (History history : HISTORY.values()) {
+            if (history != exclude && history.level == level) history.invalidate(pos);
+        }
+        for (Work work : ACTIVE.values()) {
+            History history = work.history;
+            if (history != exclude && history.level == level) history.invalidate(pos);
+        }
+    }
+
+    private static void say(ServerPlayer player, String key, Object... args) {
+        player.displayClientMessage(BuildWand.tr(key, args), true);
+    }
+
+    private abstract static class Work {
+        final ServerPlayer player;
+        final History history;
+
+        Work(ServerPlayer player, History history) {
+            this.player = player;
+            this.history = history;
+        }
+
+        boolean valid() {
+            return player.getLevel() == history.level && canBuild(player) && history.creative == player.isCreative();
+        }
+
+        abstract boolean step(long deadline, int maxBlocks, int maxProbes);
+        abstract void finish(boolean cancelled);
+    }
+
+    private static final class Build extends Work {
+        final ItemStack wand;
+        final int capacity;
+        final WandSettings settings;
+        final ItemStack material;
+        final BlockHitResult hit;
+        final Materials.Orientation orientation;
+        final Iterator<BlockPos> positions;
+        int probes;
+        int processed;
+
+        Build(ServerPlayer player, ItemStack wand, int capacity, WandSettings settings, ItemStack material,
+              BlockHitResult hit, Iterator<BlockPos> positions) {
+            super(player, new History(player.getLevel(), player.isCreative(), material));
+            this.wand = wand;
+            this.capacity = capacity;
+            this.settings = settings;
+            this.material = material;
+            this.hit = hit;
+            this.orientation = Materials.Orientation.capture(player);
+            this.positions = positions;
+        }
+
+        @Override boolean valid() { return super.valid() && player.getMainHandItem() == wand; }
+
+        @Override boolean step(long deadline, int maxBlocks, int maxProbes) {
+            ItemStackHandler tools = WandItem.tools(wand);
+            ItemStack source = material.isEmpty() ? ItemStack.EMPTY : Materials.source(player, material);
+            int limit = Math.min(capacity - processed, history.creative ? capacity : WandItem.remaining(wand));
+            int successes = 0;
+            int examined = 0;
+            while (successes < Math.min(limit, maxBlocks) && examined < maxProbes
+                && probes < Selection.MAX_PROBES && System.nanoTime() < deadline && positions.hasNext()) {
+                if (!history.creative && !material.isEmpty() && source.isEmpty()) {
+                    source = Materials.source(player, material);
+                    if (source.isEmpty()) return true;
+                }
+                examined++;
+                probes++;
+                BlockPos pos = positions.next();
+                if (pos != null && apply(pos, source, tools)) {
+                    successes++;
+                    processed++;
+                }
+            }
+            if (player.tickCount % 20 == 0 && processed > 0) say(player, "progress", processed, capacity);
+            return successes >= limit || probes >= Selection.MAX_PROBES || !positions.hasNext();
+        }
+
+        private boolean apply(BlockPos pos, ItemStack source, ItemStackHandler tools) {
+            if (!available(player, pos)) return false;
+            ServerLevel level = history.level;
+            BlockState before = level.getBlockState(pos);
+            boolean place = settings.operation() != Operation.DESTROY;
+            boolean destroy = settings.operation() != Operation.PLACE;
+            if (destroy == before.isAir() || !Materials.supported(before)) return false;
+            if (destroy && !history.creative && before.getDestroySpeed(level, pos) < 0) return false;
+
+            int slot = destroy && !history.creative ? Materials.tool(tools, before, level, pos) : -1;
+            if (destroy && !history.creative && slot < 0) return false;
+            ItemStack tool = slot >= 0 ? tools.getStackInSlot(slot) : ItemStack.EMPTY;
+            var context = place ? Materials.context(player, pos, hit, Materials.one(material), orientation) : null;
+            if (place) {
+                BlockState predicted = Materials.placement(context);
+                if (predicted == null || predicted == before) return false;
+            }
+
+            int xp = destroy ? breakEvent(player, pos, tool, before) : 0;
+            if (xp < 0 || level.getBlockState(pos) != before) return false;
+            if (history.creative || !level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS)) xp = 0;
+            int undoXp = xp;
+            List<ItemStack> loot = destroy && !history.creative && level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS)
+                ? Materials.totals(Block.getDrops(before, level, pos, null, player, tool)) : List.of();
+            if (place && !history.creative && !Materials.matches(source, material)) return false;
+            if (!changeBlock(player, pos, before, place ? context : null, Blocks.AIR.defaultBlockState(), hit.getDirection())) return false;
+
+            invalidate(level, pos, history);
+            if (!history.creative) {
+                if (place) source.shrink(1);
+                WandItem.wear(wand, WandItem.wear(wand) + 1);
+                if (slot >= 0) xp = wearTool(tools, slot, tool, before, pos, xp);
+                for (ItemStack item : loot) Materials.give(player, item);
+                if (xp > 0) Experience.change(player, xp);
+            }
+            history.add(pos, before, level.getBlockState(pos), loot, undoXp);
+            return true;
+        }
+
+        private int wearTool(ItemStackHandler tools, int slot, ItemStack tool, BlockState before, BlockPos pos, int xp) {
+            ItemStack used = tool.copy();
+            used.mineBlock(history.level, before, pos, player);
+            if (!used.isEmpty() && used.isDamaged() && xp > 0
+                && EnchantmentHelper.getItemEnchantmentLevel(Enchantments.MENDING, used) > 0) {
+                float ratio = used.getXpRepairRatio();
+                if (ratio > 0) {
+                    int repairs = Math.min(used.getDamageValue(), (int) (xp * ratio));
+                    used.setDamageValue(used.getDamageValue() - repairs);
+                    xp -= Math.min(xp, (int) Math.ceil(repairs / ratio));
+                }
+            }
+            tools.setStackInSlot(slot, used);
+            return xp;
+        }
+
+        @Override void finish(boolean cancelled) {
+            if (processed > 0) {
+                UUID id = player.getUUID();
+                HISTORY.remove(id);
+                while (HISTORY.size() >= MAX_HISTORIES) HISTORY.remove(HISTORY.keySet().iterator().next());
+                HISTORY.put(id, history);
+            }
+            say(player, cancelled ? "cancelled" : probes >= Selection.MAX_PROBES ? "scan_limit"
+                : processed == 0 ? "nothing" : "completed", processed);
+        }
+    }
+
+    private static final class Undo extends Work {
+        int cursor;
+        int restored;
+        int skipped;
+
+        Undo(ServerPlayer player, History history) {
+            super(player, history);
+            cursor = history.positions.size() - 1;
+        }
+
+        @Override boolean step(long deadline, int maxBlocks, int maxProbes) {
+            int work = 0;
+            while (cursor >= 0 && work++ < maxBlocks && System.nanoTime() < deadline) {
+                if (restore(cursor--)) restored++;
+                else skipped++;
+            }
+            return cursor < 0;
+        }
+
+        private boolean restore(int index) {
+            if (history.after.getInt(index) < 0) return false;
+            BlockPos pos = BlockPos.of(history.positions.getLong(index));
+            if (!available(player, pos)) return false;
+            ServerLevel level = history.level;
+            BlockState current = level.getBlockState(pos);
+            if (Block.getId(current) != history.after.getInt(index) || !Materials.supported(current)) return false;
+            BlockState before = Block.stateById(history.before.getInt(index));
+            List<ItemStack> drops = history.loot.get(history.dropTable.getInt(index));
+            int xp = history.xp.getInt(index);
+            if (!history.creative) {
+                if (Experience.available(player) < xp) return false;
+                for (ItemStack drop : drops) {
+                    if (Materials.count(player, drop) < drop.getCount()) return false;
+                }
+            }
+            if (!before.isAir() && (!before.canSurvive(level, pos)
+                || !level.isUnobstructed(before, pos, net.minecraft.world.phys.shapes.CollisionContext.of(player)))) return false;
+            if (!current.isAir() && breakEvent(player, pos, ItemStack.EMPTY, current) < 0) return false;
+            if (!changeBlock(player, pos, current, null, before, Direction.UP)) return false;
+            invalidate(level, pos, history);
+            if (!history.creative) {
+                for (ItemStack drop : drops) Materials.take(player, drop, drop.getCount());
+                if (xp > 0) Experience.change(player, -xp);
+                if (!current.isAir()) Materials.give(player, history.material);
+            }
+            return true;
+        }
+
+        @Override void finish(boolean cancelled) {
+            say(player, "undo_done", restored, skipped + cursor + 1);
+        }
+    }
+
+    private static int breakEvent(ServerPlayer player, BlockPos pos, ItemStack tool, BlockState before) {
+        ServerLevel level = player.getLevel();
+        if (level.getBlockState(pos) != before) return -1;
+        int selected = player.getInventory().selected;
+        ItemStack hand = player.getInventory().getItem(selected);
+        player.getInventory().setItem(selected, tool.copy());
+        POSTING_EVENT.set(true);
+        try {
+            return ForgeHooks.onBlockBreakEvent(level, player.gameMode.getGameModeForPlayer(), player, pos);
+        } finally {
+            POSTING_EVENT.remove();
+            player.getInventory().setItem(selected, hand);
+        }
+    }
+
+    private static boolean changeBlock(ServerPlayer player, BlockPos pos, BlockState before,
+                                       net.minecraft.world.item.context.BlockPlaceContext context,
+                                       BlockState target, Direction face) {
+        ServerLevel level = player.getLevel();
+        if (level.captureBlockSnapshots || level.restoringBlockSnapshots || level.getBlockState(pos) != before) return false;
+        if (context == null && target == before) return false;
+        List<BlockSnapshot> changes = level.capturedBlockSnapshots;
+        if (!changes.isEmpty()) return false;
+        boolean committed = false;
+        BlockSnapshot original = BlockSnapshot.create(level.dimension(), level, pos);
+        level.captureBlockSnapshots = true;
+        try {
+            if (context != null) {
+                if (!before.isAir() && !level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)) return false;
+                BlockItem item = (BlockItem) context.getItemInHand().getItem();
+                if (!item.place(context).consumesAction() || level.getBlockState(pos).isAir()) return false;
+            } else if (!level.setBlock(pos, target, Block.UPDATE_ALL)) return false;
+
+            level.captureBlockSnapshots = false;
+            BlockState placed = level.getBlockState(pos);
+            if (placed == before || !Materials.supported(placed)
+                || changes.stream().anyMatch(snapshot -> !snapshot.getPos().equals(pos))) return false;
+            if (!placed.isAir()) {
+                POSTING_EVENT.set(true);
+                try {
+                    if (ForgeEventFactory.onBlockPlace(player, original, face)) return false;
+                } finally {
+                    POSTING_EVENT.remove();
+                }
+            }
+            if (level.getBlockState(pos) != placed) return false;
+            committed = true;
+            try {
+                placed.onPlace(level, pos, before, false);
+                level.markAndNotifyBlock(pos, level.getChunkAt(pos), before, placed, Block.UPDATE_ALL, 512);
+            } catch (RuntimeException error) {
+                LogUtils.getLogger().error("A block callback failed after committing the wand change at {}", pos, error);
+            }
+            return true;
+        } finally {
+            level.captureBlockSnapshots = false;
+            if (!committed) {
+                level.restoringBlockSnapshots = true;
+                try {
+                    for (int i = changes.size() - 1; i >= 0; i--) changes.get(i).restore(true, false);
+                } finally {
+                    level.restoringBlockSnapshots = false;
+                }
+            }
+            changes.clear();
+        }
+    }
+
+    private static final class History {
+        final ServerLevel level;
+        final boolean creative;
+        final ItemStack material;
+        final LongArrayList positions = new LongArrayList();
+        final IntArrayList before = new IntArrayList();
+        final IntArrayList after = new IntArrayList();
+        final IntArrayList xp = new IntArrayList();
+        final IntArrayList dropTable = new IntArrayList();
+        final Long2IntOpenHashMap index = new Long2IntOpenHashMap();
+        final List<List<ItemStack>> loot = new ArrayList<>();
+        final Map<List<CompoundTag>, Integer> palette = new HashMap<>();
+
+        History(ServerLevel level, boolean creative, ItemStack material) {
+            this.level = level;
+            this.creative = creative;
+            this.material = material;
+            index.defaultReturnValue(-1);
+        }
+
+        void add(BlockPos pos, BlockState old, BlockState current, List<ItemStack> drops, int experience) {
+            if (old == current) return;
+            List<CompoundTag> encoded = drops.stream().map(stack -> stack.save(new CompoundTag())).toList();
+            int bundle = palette.getOrDefault(encoded, -1);
+            if (bundle < 0) {
+                // Bound the retained data from mods that generate uniquely tagged loot.
+                if (loot.size() >= 8192) return;
+                bundle = loot.size();
+                loot.add(drops);
+                palette.put(encoded, bundle);
+            }
+            index.put(pos.asLong(), positions.size());
+            positions.add(pos.asLong());
+            before.add(Block.getId(old));
+            after.add(Block.getId(current));
+            dropTable.add(bundle);
+            xp.add(experience);
+        }
+
+        void invalidate(BlockPos pos) {
+            int changed = index.get(pos.asLong());
+            if (changed >= 0) after.set(changed, -1);
+        }
+    }
+}

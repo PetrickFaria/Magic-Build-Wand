@@ -1,0 +1,65 @@
+plugins {
+    id 'net.minecraftforge.gradle' version '6.0.54'
+}
+
+version = '1.0.0'
+group = 'io.github.petrickfaria.buildwand'
+base.archivesName = 'buildwand'
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+sourceSets {
+    gameTest {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
+}
+
+minecraft {
+    mappings channel: 'official', version: '1.19.2'
+    copyIdeResources = true
+    runs {
+        configureEach {
+            workingDirectory project.file('run')
+            property 'forge.enabledGameTestNamespaces', 'buildwand'
+            mods {
+                buildwand { source sourceSets.main }
+            }
+        }
+        client {}
+        server { args '--nogui' }
+        gameTestServer {
+            workingDirectory project.file('run-gametest')
+            mods { buildwand { source sourceSets.gameTest } }
+        }
+    }
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.19.2-43.5.0'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('jar') {
+    finalizedBy 'reobfJar'
+}
+
+tasks.register('verifySprites') {
+    doLast {
+        ['wooden', 'stone', 'iron', 'gold', 'emerald', 'diamond', 'netherite'].each { tier ->
+            def path = file("src/main/resources/assets/buildwand/textures/item/${tier}_build_wand.png")
+            def sprite = path.isFile() ? javax.imageio.ImageIO.read(path) : null
+            if (sprite == null || sprite.width != 64 || sprite.height != 64 || !sprite.colorModel.hasAlpha()) {
+                throw new GradleException("Missing approved 64×64 RGBA sprite: ${path.name}")
+            }
+        }
+    }
+}
+
+tasks.register('releaseBuild') {
+    dependsOn 'verifySprites', 'build'
+}
+tasks.named('jar') { mustRunAfter 'verifySprites' }
+

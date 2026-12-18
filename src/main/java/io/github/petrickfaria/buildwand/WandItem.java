@@ -1,0 +1,121 @@
+package io.github.petrickfaria.buildwand;
+
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.InteractionResultHolder;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.ToolActions;
+import net.minecraftforge.items.ItemStackHandler;
+
+import java.util.List;
+
+final class WandItem extends Item {
+    final int capacity;
+    final int durability;
+
+    WandItem(int capacity) {
+        super(new Properties().stacksTo(1).tab(CreativeModeTab.TAB_TOOLS));
+        this.capacity = capacity;
+        this.durability = capacity * 5;
+    }
+
+    static int wear(ItemStack stack) {
+        CompoundTag tag = stack.getTag();
+        return tag == null ? 0 : Mth.clamp(tag.getInt("Wear"), 0, ((WandItem) stack.getItem()).durability);
+    }
+
+    static void wear(ItemStack stack, int wear) {
+        stack.getOrCreateTag().putInt("Wear", Mth.clamp(wear, 0, ((WandItem) stack.getItem()).durability));
+    }
+
+    static int remaining(ItemStack stack) {
+        return ((WandItem) stack.getItem()).durability - wear(stack);
+    }
+
+    static boolean accepts(ItemStack stack) {
+        return stack.canPerformAction(ToolActions.PICKAXE_DIG) || stack.canPerformAction(ToolActions.AXE_DIG)
+            || stack.canPerformAction(ToolActions.SHOVEL_DIG);
+    }
+
+    static ItemStackHandler tools(ItemStack wand) {
+        ItemStackHandler handler = new ItemStackHandler(9) {
+            @Override public boolean isItemValid(int slot, ItemStack stack) { return accepts(stack); }
+            @Override public int getSlotLimit(int slot) { return 1; }
+            @Override protected void onContentsChanged(int slot) {
+                wand.getOrCreateTag().put("Tools", serializeNBT());
+            }
+        };
+        CompoundTag tag = wand.getTag();
+        if (tag != null && tag.contains("Tools", Tag.TAG_COMPOUND)) {
+            CompoundTag data = tag.getCompound("Tools").copy();
+            data.putInt("Size", 9);
+            handler.deserializeNBT(data);
+        }
+        return handler;
+    }
+
+    record Anchor(BlockPos pos, String dimension) {
+        static Anchor get(ItemStack stack, Level level) {
+            CompoundTag tag = stack.getTag();
+            if (tag == null || !tag.contains("Anchor", Tag.TAG_COMPOUND)) return null;
+            CompoundTag data = tag.getCompound("Anchor");
+            String dimension = data.getString("Dimension");
+            if (!dimension.equals(level.dimension().location().toString())) return null;
+            return new Anchor(NbtUtils.readBlockPos(data.getCompound("Pos")), dimension);
+        }
+
+        static void set(ItemStack stack, Level level, BlockPos pos) {
+            CompoundTag data = new CompoundTag();
+            data.putString("Dimension", level.dimension().location().toString());
+            data.put("Pos", NbtUtils.writeBlockPos(pos));
+            stack.getOrCreateTag().put("Anchor", data);
+        }
+
+        static void clear(ItemStack stack) {
+            if (stack.hasTag()) stack.getOrCreateTag().remove("Anchor");
+        }
+    }
+
+    @Override public InteractionResult useOn(UseOnContext context) {
+        if (context.getHand() != InteractionHand.MAIN_HAND || context.getPlayer() == null) return InteractionResult.PASS;
+        if (context.getPlayer() instanceof ServerPlayer player) {
+            WandServer.activate(player, new BlockHitResult(context.getClickLocation(), context.getClickedFace(),
+                context.getClickedPos(), context.isInside()));
+        }
+        return InteractionResult.sidedSuccess(context.getLevel().isClientSide);
+    }
+
+    @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand);
+        if (hand != InteractionHand.MAIN_HAND || !player.isShiftKeyDown()) return InteractionResultHolder.pass(stack);
+        if (player instanceof ServerPlayer serverPlayer) WandServer.cancel(serverPlayer);
+        return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
+    }
+
+    @Override public boolean isBarVisible(ItemStack stack) { return wear(stack) > 0; }
+    @Override public int getBarWidth(ItemStack stack) { return Math.round(13F * remaining(stack) / durability); }
+    @Override public int getBarColor(ItemStack stack) {
+        return Mth.hsvToRgb((float) remaining(stack) / durability / 3F, 1F, 1F);
+    }
+
+    @Override public void appendHoverText(ItemStack stack, Level level, List<Component> tooltip, TooltipFlag flags) {
+        tooltip.add(BuildWand.tr("capacity", capacity).withStyle(ChatFormatting.GRAY));
+        tooltip.add(BuildWand.tr("durability", remaining(stack), durability).withStyle(ChatFormatting.GRAY));
+        tooltip.add(BuildWand.tr("cancel").withStyle(ChatFormatting.DARK_GRAY));
+    }
+}

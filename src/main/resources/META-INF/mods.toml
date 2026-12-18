@@ -1,0 +1,24 @@
+modLoader="javafml"
+loaderVersion="[43,44)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="buildwand"
+version="1.0.0"
+displayName="Build Wand"
+authors="PetrickFaria"
+description="Construction wands for Minecraft."
+
+[[dependencies.buildwand]]
+modId="forge"
+mandatory=true
+versionRange="[43.5.0]"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.buildwand]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.19.2]"
+ordering="NONE"
+side="BOTH"

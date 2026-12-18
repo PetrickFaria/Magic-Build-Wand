@@ -1,0 +1,177 @@
+package io.github.petrickfaria.buildwand;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.piston.MovingPistonBlock;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
+import net.minecraft.world.level.block.piston.PistonHeadBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraftforge.common.ToolActions;
+import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
+import net.minecraftforge.items.ItemStackHandler;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+
+final class Materials {
+    private static final Method PLACEMENT = ObfuscationReflectionHelper.findMethod(
+        BlockItem.class, "m_5965_", BlockPlaceContext.class);
+
+    private Materials() {}
+
+    static ItemStack one(ItemStack stack) {
+        ItemStack copy = stack.copy();
+        copy.setCount(1);
+        return copy;
+    }
+
+    static ItemStack choose(Player player, BlockState clicked) {
+        ItemStack offhand = player.getOffhandItem();
+        if (!offhand.isEmpty()) return offhand.getItem() instanceof BlockItem ? one(offhand) : ItemStack.EMPTY;
+        ItemStack result = new ItemStack(clicked.getBlock());
+        return result.getItem() instanceof BlockItem ? result : ItemStack.EMPTY;
+    }
+
+    static boolean matches(ItemStack stack, ItemStack template) {
+        return !stack.isEmpty() && ItemStack.isSameItemSameTags(stack, template);
+    }
+
+    static int count(Player player, ItemStack template) {
+        if (template.isEmpty()) return 0;
+        int available = 0;
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (matches(stack, template)) available += stack.getCount();
+        }
+        return available;
+    }
+
+    static ItemStack source(Player player, ItemStack template) {
+        if (matches(player.getOffhandItem(), template)) return player.getOffhandItem();
+        for (ItemStack stack : player.getInventory().items) {
+            if (matches(stack, template)) return stack;
+        }
+        return ItemStack.EMPTY;
+    }
+
+    static void take(Player player, ItemStack template, int wanted) {
+        ItemStack offhand = player.getOffhandItem();
+        if (matches(offhand, template)) wanted -= remove(offhand, wanted);
+        for (int i = 0; i < player.getInventory().getContainerSize() && wanted > 0; i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (matches(stack, template)) wanted -= remove(stack, wanted);
+        }
+        player.getInventory().setChanged();
+    }
+
+    private static int remove(ItemStack stack, int wanted) {
+        int count = Math.min(stack.getCount(), wanted);
+        stack.shrink(count);
+        return count;
+    }
+
+    static void give(ServerPlayer player, ItemStack stack) {
+        ItemStack remainder = stack.copy();
+        player.getInventory().add(remainder);
+        if (!remainder.isEmpty()) player.drop(remainder, false, true);
+    }
+
+    static List<ItemStack> totals(List<ItemStack> stacks) {
+        List<ItemStack> totals = new ArrayList<>();
+        for (ItemStack stack : stacks) {
+            if (stack.isEmpty()) continue;
+            ItemStack existing = totals.stream().filter(s -> matches(s, stack)).findFirst().orElse(ItemStack.EMPTY);
+            if (existing.isEmpty()) totals.add(stack.copy());
+            else existing.grow(stack.getCount());
+        }
+        return totals;
+    }
+
+    static boolean supported(BlockState state) {
+        var block = state.getBlock();
+        return !state.hasBlockEntity() && !(block instanceof DoorBlock || block instanceof BedBlock
+            || block instanceof DoublePlantBlock || block instanceof PistonBaseBlock
+            || block instanceof PistonHeadBlock || block instanceof MovingPistonBlock);
+    }
+
+    static int tool(ItemStackHandler tools, BlockState state, Level level, BlockPos pos) {
+        int selected = -1;
+        float speed = -1;
+        for (int slot = 0; slot < tools.getSlots(); slot++) {
+            ItemStack candidate = tools.getStackInSlot(slot);
+            if (!WandItem.accepts(candidate) || (state.requiresCorrectToolForDrops() && !candidate.isCorrectToolForDrops(state))) continue;
+            if (state.is(BlockTags.MINEABLE_WITH_PICKAXE) && !candidate.canPerformAction(ToolActions.PICKAXE_DIG)) continue;
+            if (state.is(BlockTags.MINEABLE_WITH_AXE) && !candidate.canPerformAction(ToolActions.AXE_DIG)) continue;
+            if (state.is(BlockTags.MINEABLE_WITH_SHOVEL) && !candidate.canPerformAction(ToolActions.SHOVEL_DIG)) continue;
+            float effectiveSpeed = candidate.getDestroySpeed(state);
+            int efficiency = EnchantmentHelper.getItemEnchantmentLevel(Enchantments.BLOCK_EFFICIENCY, candidate);
+            if (effectiveSpeed > 1 && efficiency > 0) effectiveSpeed += efficiency * efficiency + 1;
+            if (effectiveSpeed > speed) {
+                speed = effectiveSpeed;
+                selected = slot;
+            }
+        }
+        return selected;
+    }
+
+    record Orientation(Direction horizontal, Direction[] nearest, Direction vertical, float rotation) {
+        static Orientation capture(Player player) {
+            return new Orientation(player.getDirection(), Direction.orderedByNearest(player),
+                player.getXRot() < 0 ? Direction.UP : Direction.DOWN, player.getYRot());
+        }
+    }
+
+    static BlockPlaceContext context(Player player, BlockPos pos, BlockHitResult aim, ItemStack material) {
+        return context(player, pos, aim, material, Orientation.capture(player));
+    }
+
+    static BlockPlaceContext context(Player player, BlockPos pos, BlockHitResult aim, ItemStack material, Orientation orientation) {
+        Direction face = aim.getDirection();
+        Vec3 unit = Vec3.atLowerCornerOf(face.getNormal());
+        Vec3 local = aim.getLocation().subtract(Vec3.atCenterOf(aim.getBlockPos()));
+        Vec3 location = Vec3.atCenterOf(pos).add(local).subtract(unit);
+        var hit = new BlockHitResult(location, face, pos, false);
+        return new BlockPlaceContext(player.level, player, InteractionHand.OFF_HAND, material, hit) {
+            @Override public BlockPos getClickedPos() { return pos; }
+            @Override public boolean canPlace() { return true; }
+            @Override public boolean replacingClickedOnBlock() { return true; }
+            @Override public Direction getHorizontalDirection() { return orientation.horizontal; }
+            @Override public Direction getNearestLookingDirection() { return orientation.nearest[0]; }
+            @Override public Direction getNearestLookingVerticalDirection() { return orientation.vertical; }
+            @Override public Direction[] getNearestLookingDirections() { return orientation.nearest.clone(); }
+            @Override public float getRotation() { return orientation.rotation; }
+            @Override public boolean isSecondaryUseActive() { return false; }
+        };
+    }
+
+    static BlockState placement(BlockPlaceContext context) {
+        if (!(context.getItemInHand().getItem() instanceof BlockItem item)) return null;
+        BlockPlaceContext updated = item.updatePlacementContext(context);
+        if (updated == null || !updated.getClickedPos().equals(context.getClickedPos())) return null;
+        try {
+            BlockState state = (BlockState) PLACEMENT.invoke(item, updated);
+            return state != null && supported(state) && !state.isAir() && context.getLevel().isUnobstructed(
+                state, context.getClickedPos(), CollisionContext.of(context.getPlayer())) ? state : null;
+        } catch (IllegalAccessException | InvocationTargetException exception) {
+            throw new IllegalStateException("Could not determine wand placement", exception);
+        }
+    }
+}

@@ -1,0 +1,257 @@
+package io.github.petrickfaria.buildwand;
+
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayDeque;
+import java.util.Iterator;
+import java.util.List;
+
+final class Selection {
+    static final int MAX_PROBES = 8_000_000;
+
+    private Selection() {}
+
+    static Iterator<BlockPos> positions(Level level, WandSettings settings, BlockPos anchor,
+                                        BlockHitResult hit, Direction facing) {
+        boolean place = settings.operation() == Operation.PLACE;
+        BlockPos end = hit.getBlockPos();
+        return switch (settings.mode()) {
+            case AREA -> new Surface(level, end, hit.getDirection(), place);
+            case DIRECTION -> line(hit, facing, place, settings.length()).iterator();
+            case FILL -> new Volume(anchor, Box.between(BlockPos.ZERO, end.subtract(anchor)), settings, 0);
+            default -> {
+                int radius = radius(settings, end.subtract(anchor));
+                yield new Volume(anchor, new Box(-radius, -radius, -radius, radius, radius, radius), settings, radius);
+            }
+        };
+    }
+
+    static List<BlockPos> line(BlockHitResult hit, Direction facing, boolean place, int length) {
+        int[] cell = cell(hit, facing);
+        Vec3 up = up(hit.getDirection(), facing);
+        Vec3 normal = Vec3.atLowerCornerOf(hit.getDirection().getNormal());
+        Vec3 right = up.cross(normal);
+        Vec3 step = normal.scale(place ? 1 : -1).add(right.scale(cell[0])).add(up.scale(cell[1]));
+        BlockPos delta = new BlockPos(step.x, step.y, step.z);
+        return java.util.stream.IntStream.range(0, length)
+            .mapToObj(i -> hit.getBlockPos().offset(delta.multiply(i + (place ? 1 : 0)))).toList();
+    }
+
+    static int[] cell(BlockHitResult hit, Direction facing) {
+        Vec3 normal = Vec3.atLowerCornerOf(hit.getDirection().getNormal());
+        Vec3 up = up(hit.getDirection(), facing);
+        Vec3 right = up.cross(normal);
+        Vec3 local = hit.getLocation().subtract(Vec3.atCenterOf(hit.getBlockPos()));
+        return new int[]{third(local.dot(right)), third(local.dot(up))};
+    }
+
+    static Vec3 up(Direction face, Direction facing) {
+        return face.getAxis().isVertical() ? Vec3.atLowerCornerOf(facing.getNormal()) : new Vec3(0, 1, 0);
+    }
+
+    private static int third(double coordinate) {
+        return coordinate < -1.0 / 6 ? -1 : coordinate > 1.0 / 6 ? 1 : 0;
+    }
+
+    static int radius(WandSettings settings, BlockPos delta) {
+        int x = Math.abs(delta.getX());
+        int y = Math.abs(delta.getY());
+        int z = Math.abs(delta.getZ());
+        if (settings.mode() == ShapeMode.CUBE) return Math.max(x, Math.max(y, z));
+        if (settings.mode() == ShapeMode.SPHERE) return (int) Math.sqrt(norm(x, y, z));
+        int radius = 0;
+        if ((settings.planes() & 1) != 0) radius = projectedRadius(settings.mode(), x, z);
+        if ((settings.planes() & 2) != 0) radius = Math.max(radius, projectedRadius(settings.mode(), x, y));
+        if ((settings.planes() & 4) != 0) radius = Math.max(radius, projectedRadius(settings.mode(), y, z));
+        return radius;
+    }
+
+    private static int projectedRadius(ShapeMode mode, int a, int b) {
+        return mode == ShapeMode.CIRCLE ? (int) Math.sqrt(norm(a, b, 0)) : Math.max(a, b);
+    }
+
+    private static long norm(int x, int y, int z) {
+        return (long) x * x + (long) y * y + (long) z * z;
+    }
+
+    private static boolean disk(int x, int y, int radius, boolean hollow) {
+        long limit = (long) radius * radius;
+        return norm(x, y, 0) <= limit && (!hollow || norm(Math.abs(x) + 1, y, 0) > limit
+            || norm(x, Math.abs(y) + 1, 0) > limit);
+    }
+
+    static boolean includes(WandSettings settings, int radius, int x, int y, int z) {
+        int a = Math.abs(x), b = Math.abs(y), c = Math.abs(z);
+        int edge = Math.max(a, Math.max(b, c));
+        return switch (settings.mode()) {
+            case FILL -> true;
+            case CUBE -> edge <= radius && (!settings.hollow() || edge == radius);
+            case SPHERE -> {
+                long limit = (long) radius * radius;
+                yield norm(a, b, c) <= limit && (!settings.hollow() ||
+                    norm(a + 1, b, c) > limit || norm(a, b + 1, c) > limit || norm(a, b, c + 1) > limit);
+            }
+            case CIRCLE -> (y == 0 && (settings.planes() & 1) != 0 && disk(x, z, radius, settings.hollow()))
+                || (z == 0 && (settings.planes() & 2) != 0 && disk(x, y, radius, settings.hollow()))
+                || (x == 0 && (settings.planes() & 4) != 0 && disk(y, z, radius, settings.hollow()));
+            case SQUARE -> edge <= radius && (!settings.hollow() || edge == radius)
+                && ((y == 0 && (settings.planes() & 1) != 0) || (z == 0 && (settings.planes() & 2) != 0)
+                    || (x == 0 && (settings.planes() & 4) != 0));
+            default -> false;
+        };
+    }
+
+    private static final class Surface implements Iterator<BlockPos> {
+        private final Level level;
+        private final Direction face;
+        private final boolean place;
+        private final Block block;
+        private final LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
+        private final LongOpenHashSet visited = new LongOpenHashSet();
+
+        Surface(Level level, BlockPos start, Direction face, boolean place) {
+            this.level = level;
+            this.face = face;
+            this.place = place;
+            this.block = level.getBlockState(start).getBlock();
+            queue.enqueue(start.asLong());
+            visited.add(start.asLong());
+        }
+
+        @Override public boolean hasNext() { return !queue.isEmpty(); }
+
+        @Override public BlockPos next() {
+            BlockPos pos = BlockPos.of(queue.dequeueLong());
+            if (level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos) || !level.getBlockState(pos).is(block)) return null;
+            for (Direction side : Direction.values()) {
+                if (side.getAxis() == face.getAxis()) continue;
+                long neighbor = pos.relative(side).asLong();
+                if (visited.add(neighbor)) queue.enqueue(neighbor);
+            }
+            return place ? pos.relative(face) : pos;
+        }
+    }
+
+    private record Box(int x0, int y0, int z0, int x1, int y1, int z1) {
+        static Box between(BlockPos a, BlockPos b) {
+            return new Box(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()),
+                Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()), Math.max(a.getZ(), b.getZ()));
+        }
+    }
+
+    // Iterate clipped Chebyshev shells around the first point. Each call examines at most one voxel.
+    private static final class Volume implements Iterator<BlockPos> {
+        private final ArrayDeque<Box> slices = new ArrayDeque<>();
+        private final BlockPos origin;
+        private final Box limits;
+        private final WandSettings settings;
+        private final int radius;
+        private final int end;
+        private int shell;
+        private Box slice;
+        private int x, y, z;
+
+        Volume(BlockPos origin, Box limits, WandSettings settings, int radius) {
+            this.origin = origin;
+            this.limits = limits;
+            this.settings = settings;
+            this.radius = radius;
+            this.end = Math.max(Math.max(-limits.x0, limits.x1),
+                Math.max(Math.max(-limits.y0, limits.y1), Math.max(-limits.z0, limits.z1)));
+            if (settings.hollow() && (settings.mode() == ShapeMode.CUBE || settings.mode() == ShapeMode.SQUARE)) {
+                shell = radius;
+            } else if (settings.hollow() && radius > 0) {
+                shell = (int) ((radius - 1) / Math.sqrt(settings.mode() == ShapeMode.SPHERE ? 3 : 2));
+            }
+        }
+
+        private void offer(Box box) {
+            int x0 = Math.max(limits.x0, box.x0), x1 = Math.min(limits.x1, box.x1);
+            int y0 = Math.max(limits.y0, box.y0), y1 = Math.min(limits.y1, box.y1);
+            int z0 = Math.max(limits.z0, box.z0), z1 = Math.min(limits.z1, box.z1);
+            if (x0 <= x1 && y0 <= y1 && z0 <= z1) slices.add(new Box(x0, y0, z0, x1, y1, z1));
+        }
+
+        private void layer(int r) {
+            if (r == 0) {
+                offer(new Box(0, 0, 0, 0, 0, 0));
+                return;
+            }
+            int i = r - 1;
+            if (settings.mode().planar()) {
+                if ((settings.planes() & 1) != 0) ring(r, false, true, false);
+                if ((settings.planes() & 2) != 0) ring(r, true, false, (settings.planes() & 1) != 0);
+                if ((settings.planes() & 4) != 0) {
+                    boolean skipZ = (settings.planes() & 1) != 0;
+                    boolean skipY = (settings.planes() & 2) != 0;
+                    planarSide(0, -r, -i, 0, -r, i, skipY);
+                    planarSide(0, r, -i, 0, r, i, skipY);
+                    planarSide(0, -r, -r, 0, r, -r, skipZ);
+                    planarSide(0, -r, r, 0, r, r, skipZ);
+                }
+                return;
+            }
+            offer(new Box(-r, -r, -r, -r, r, r));
+            offer(new Box(r, -r, -r, r, r, r));
+            offer(new Box(-i, -r, -r, i, -r, r));
+            offer(new Box(-i, r, -r, i, r, r));
+            offer(new Box(-i, -i, -r, i, i, -r));
+            offer(new Box(-i, -i, r, i, i, r));
+        }
+
+        private void ring(int r, boolean yAxis, boolean zAxis, boolean skipX) {
+            int y = yAxis ? r : 0, z = zAxis ? r : 0;
+            int innerY = yAxis ? r - 1 : 0, innerZ = zAxis ? r - 1 : 0;
+            planarSide(-r, -innerY, -innerZ, -r, innerY, innerZ, skipX);
+            planarSide(r, -innerY, -innerZ, r, innerY, innerZ, skipX);
+            offer(new Box(-r, -y, -z, r, -y, -z));
+            offer(new Box(-r, y, z, r, y, z));
+        }
+
+        private void planarSide(int x0, int y0, int z0, int x1, int y1, int z1, boolean split) {
+            if (!split) offer(new Box(x0, y0, z0, x1, y1, z1));
+            else if (y0 != y1) {
+                offer(new Box(x0, y0, z0, x1, -1, z1));
+                offer(new Box(x0, 1, z0, x1, y1, z1));
+            } else if (z0 != z1) {
+                offer(new Box(x0, y0, z0, x1, y1, -1));
+                offer(new Box(x0, y0, 1, x1, y1, z1));
+            }
+        }
+
+        @Override public boolean hasNext() {
+            while (slice == null) {
+                if (slices.isEmpty()) {
+                    if (shell > end) return false;
+                    layer(shell++);
+                } else {
+                    slice = slices.removeFirst();
+                    x = slice.x0;
+                    y = slice.y0;
+                    z = slice.z0;
+                }
+            }
+            return true;
+        }
+
+        @Override public BlockPos next() {
+            if (!hasNext()) throw new java.util.NoSuchElementException();
+            BlockPos pos = includes(settings, radius, x, y, z) ? origin.offset(x, y, z) : null;
+            if (++x > slice.x1) {
+                x = slice.x0;
+                if (++z > slice.z1) {
+                    z = slice.z0;
+                    if (++y > slice.y1) slice = null;
+                }
+            }
+            return pos;
+        }
+    }
+}
