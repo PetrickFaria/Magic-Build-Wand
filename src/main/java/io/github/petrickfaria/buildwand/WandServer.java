@@ -182,7 +182,7 @@ final class WandServer {
                 stop = !job.valid() ? Stop.INVALID : job.nextWorldTick()
                     ? job.step(deadline, MAX_BLOCKS_PER_TICK / count, MAX_PROBES_PER_TICK / count) : null;
             } catch (RuntimeException error) {
-                LogUtils.getLogger().error("Build Wand operation halted", error);
+                LogUtils.getLogger().error("MagicBuildWand operation halted", error);
                 stop = Stop.FAILED;
             }
             if (stop != null) job.finish(stop);
@@ -306,6 +306,7 @@ final class WandServer {
         final int capacity;
         final WandSettings settings;
         final ItemStack material;
+        final BlockItem destructionFilter;
         final BlockHitResult hit;
         final Materials.Orientation orientation;
         final Iterator<BlockPos> positions;
@@ -325,6 +326,8 @@ final class WandServer {
             this.capacity = capacity;
             this.settings = settings;
             this.material = material;
+            this.destructionFilter = settings.operation() == Operation.DESTROY
+                ? Materials.destructionFilter(player.getOffhandItem()) : null;
             this.hit = hit;
             this.orientation = Materials.Orientation.capture(player);
             this.positions = positions;
@@ -382,7 +385,8 @@ final class WandServer {
                     continue;
                 }
                 BlockState before = history.level.getBlockState(pos);
-                if (settings.operation() == Operation.PLACE && !before.isAir()) {
+                if (!before.isAir() && (settings.operation() == Operation.PLACE
+                    || !Materials.matchesDestructionFilter(before, destructionFilter))) {
                     if (occupied < Integer.MAX_VALUE) occupied++;
                     continue;
                 }

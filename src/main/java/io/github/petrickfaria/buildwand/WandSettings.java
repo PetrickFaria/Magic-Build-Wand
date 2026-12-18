@@ -13,7 +13,19 @@ enum ShapeMode {
     boolean twoPoints() { return this == FILL || geometric(); }
 }
 
-record WandSettings(Operation operation, ShapeMode mode, int planes, boolean hollow, int length) {
+enum Extension {
+    FULL, UPPER, LOWER;
+
+    boolean includes(int vertical) {
+        return switch (this) {
+            case FULL -> true;
+            case UPPER -> vertical >= 0;
+            case LOWER -> vertical <= 0;
+        };
+    }
+}
+
+record WandSettings(Operation operation, ShapeMode mode, int planes, boolean hollow, int length, Extension extension) {
     static WandSettings read(ItemStack stack) {
         CompoundTag tag = stack.getTag();
         if (tag == null) tag = new CompoundTag();
@@ -22,7 +34,8 @@ record WandSettings(Operation operation, ShapeMode mode, int planes, boolean hol
             Operation.values()[Math.floorMod(tag.getInt("Operation"), Operation.values().length)],
             ShapeMode.values()[Math.floorMod(tag.getInt("Mode"), ShapeMode.values().length)],
             planes == 0 ? 1 : planes, tag.getBoolean("Hollow"),
-            Math.max(1, Math.min(25, tag.getInt("Length"))));
+            Math.max(1, Math.min(25, tag.getInt("Length"))),
+            Extension.values()[Math.floorMod(tag.getInt("Extension"), Extension.values().length)]);
     }
 
     void write(ItemStack stack) {
@@ -35,5 +48,6 @@ record WandSettings(Operation operation, ShapeMode mode, int planes, boolean hol
         tag.putInt("Planes", planes);
         tag.putBoolean("Hollow", hollow);
         tag.putInt("Length", length);
+        tag.putInt("Extension", extension.ordinal());
     }
 }

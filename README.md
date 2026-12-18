@@ -1,13 +1,17 @@
-# Build Wand
+# MagicBuildWand
 
 Mod para Minecraft Java Edition 1.19.2 com Forge 43.5.0. Use Java 17. Instale o JAR na pasta `mods` do cliente e também na do servidor em partidas multiplayer.
+
+MagicBuildWand usa o ID interno `buildwand` e conserva os registros, ferramentas, configurações e durabilidade das varinhas salvas nas versões anteriores.
 
 ## Uso
 
 - Segure a varinha na mão principal e pressione **1** para abrir as opções, inclusive durante uma operação. O atalho pode ser alterado em Controles.
-- Escolha a operação, o modo e, quando disponíveis, os planos, o preenchimento ou o comprimento da linha.
+- Escolha a operação, o formato e, quando disponíveis, os planos, o preenchimento, a extensão ou o comprimento da linha.
+- **Extensão** vale para Círculo, Esfera, Quadrado e Cubo. **Superior** e **Inferior** dividem a forma pelo centro e compartilham a linha ou plano central. No plano XZ, **Superior** aponta para o norte e **Inferior** para o sul. As formas ocas mantêm somente a casca original da metade escolhida.
 - Clique com o botão direito para usar a varinha. Preencher, Círculo, Esfera, Quadrado e Cubo usam dois cliques. Agache e clique com o botão direito para limpar o primeiro ponto da próxima seleção.
-- Um bloco colocável na mão secundária tem prioridade. Guarde picaretas, machados ou pás nos nove slots da varinha para destruir ou substituir no Sobrevivência.
+- Um bloco colocável na mão secundária fornece o material de **Colocar** e **Substituir**. Em **Destruir**, ele funciona como filtro e fica na mão secundária. Deixe essa mão vazia para destruir todos os tipos elegíveis. Guarde picaretas, machados ou pás nos nove slots da varinha para destruir ou substituir no Sobrevivência.
+- O modo **Área** conecta os blocos iguais pelos lados e pelas diagonais no plano da face clicada.
 - O botão de recuperação usa pontos de XP, à razão de 10 pontos de durabilidade por ponto de experiência.
 - Use **Cancelar** no menu para interromper uma operação em andamento. A parte executada continua disponível para **Desfazer**.
 - Escolher outro item, abrir menus ou editar as próximas configurações permite que a operação atual continue. Mantenha a varinha original no inventário do jogador ou no cursor de um menu. No modo individual, quando ESC pausa o mundo, a fila continua ao retomar o jogo.
@@ -22,11 +26,11 @@ Mod para Minecraft Java Edition 1.19.2 com Forge 43.5.0. Use Java 17. Instale o 
 ./gradlew runClient
 ```
 
-O JAR é gerado em `build/libs/buildwand-1.0.2.jar`. Os sete PNGs aprovados ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica as dimensões e o canal alfa antes de empacotar.
+O JAR é gerado em `build/libs/MagicBuildWand-1.0.3.jar`. Os sete PNGs aprovados ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica as dimensões e o canal alfa antes de empacotar.
 
 ## Limites da compilação atual
 
 - O total mostrado durante a operação é uma estimativa de quantas posições ainda podem ser processadas, considerando a seleção e os limites iniciais. Posições em chunks descarregados são ignoradas para evitar forçar o carregamento do mundo.
-- A pré-visualização é uma estimativa calculada no cliente. Ela mostra uma amostra das próximas posições em seleções grandes. O servidor verifica os chunks carregados, as permissões, os materiais, as ferramentas e a validade das posições no momento da execução.
+- A prévia usa modelos translúcidos e bordas verdes para colocar, vermelhas para destruir e amarelas para substituir. As linhas claras mostram a extensão da seleção. A análise é incremental e distribui os modelos por regiões visíveis. O servidor confirma materiais, ferramentas, permissões e posições válidas durante a execução.
 - As operações pulam blocos com entidades de bloco, como baús, e algumas estruturas de múltiplas posições, como camas e portas.
 - O histórico de desfazer fica na memória do servidor durante a sessão. Desfazer exige os recursos e o XP recuperados na operação e pode pular posições alteradas, descarregadas ou protegidas. O histórico é limitado para evitar acumular operações grandes.

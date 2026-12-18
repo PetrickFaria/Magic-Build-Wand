@@ -14,6 +14,7 @@ import net.minecraftforge.items.ItemStackHandler;
 
 final class WandMenu extends AbstractContainerMenu {
     static final int HOLLOW = 13, SOLID = 14, LESS = 15, MORE = 16, REPAIR = 17, UNDO = 18, CANCEL = 19;
+    static final int FULL = 20, UPPER = 21, LOWER = 22;
     private static final int TOOL_COUNT = 9;
     private static final int HOTBAR_START = TOOL_COUNT;
     private static final int BUSY = 1, UNDOING = 2, WAND_IN_USE = 4;
@@ -128,7 +129,8 @@ final class WandMenu extends AbstractContainerMenu {
     }
 
     @Override public boolean clickMenuButton(Player player, int id) {
-        if (!stillValid(player) || !(player instanceof ServerPlayer serverPlayer) || id < 0 || id > CANCEL) return false;
+        if (!stillValid(player) || !(player instanceof ServerPlayer serverPlayer) || id < 0 || id > LOWER) return false;
+        if (id >= FULL && !WandSettings.read(wand()).mode().geometric()) return false;
         if (id == CANCEL) {
             if (!busy()) return false;
             WandServer.cancel(serverPlayer);
@@ -155,6 +157,7 @@ final class WandMenu extends AbstractContainerMenu {
         int planes = old.planes();
         boolean hollow = old.hollow();
         int length = old.length();
+        Extension extension = old.extension();
         if (id < 3) operation = Operation.values()[id];
         else if (id < 10) mode = ShapeMode.values()[id - 3];
         else if (id < 13 && mode.planar()) {
@@ -163,7 +166,7 @@ final class WandMenu extends AbstractContainerMenu {
         } else if ((id == HOLLOW || id == SOLID) && mode.geometric()) hollow = id == HOLLOW;
         else if ((id == LESS || id == MORE) && mode == ShapeMode.DIRECTION) {
             length = Math.min(25, Math.max(1, length + (id == LESS ? -1 : 1)));
-        }
-        new WandSettings(operation, mode, planes, hollow, length).write(wand());
+        } else if (id >= FULL) extension = Extension.values()[id - FULL];
+        new WandSettings(operation, mode, planes, hollow, length, extension).write(wand());
     }
 }

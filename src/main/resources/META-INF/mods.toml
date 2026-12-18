@@ -4,10 +4,10 @@ license="All Rights Reserved"
 
 [[mods]]
 modId="buildwand"
-version="1.0.2"
-displayName="Build Wand"
+version="1.0.3"
+displayName="MagicBuildWand"
 authors="PetrickFaria"
-description="Construction wands for Minecraft."
+description="MagicBuildWand adds construction wands to Minecraft."
 
 [[dependencies.buildwand]]
 modId="forge"

@@ -50,6 +50,16 @@ final class Materials {
         return result.getItem() instanceof BlockItem ? result : ItemStack.EMPTY;
     }
 
+    static BlockItem destructionFilter(ItemStack offhand) {
+        return offhand.getItem() instanceof BlockItem block ? block : null;
+    }
+
+    static boolean matchesDestructionFilter(BlockState state, BlockItem filter) {
+        if (filter == null) return true;
+        // Standing and wall variants (e.g. torches) can share the same inventory item.
+        return state.is(filter.getBlock()) || state.getBlock().asItem() == filter;
+    }
+
     static boolean matches(ItemStack stack, ItemStack template) {
         return !stack.isEmpty() && ItemStack.isSameItemSameTags(stack, template);
     }

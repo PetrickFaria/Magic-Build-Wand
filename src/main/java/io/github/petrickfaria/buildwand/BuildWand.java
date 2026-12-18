@@ -19,6 +19,7 @@ import java.util.Map;
 @Mod(BuildWand.ID)
 public final class BuildWand {
     public static final String ID = "buildwand";
+    static final String NAME = "MagicBuildWand";
     private static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, ID);
     private static final DeferredRegister<MenuType<?>> MENUS = DeferredRegister.create(ForgeRegistries.MENU_TYPES, ID);
     static final Map<String, RegistryObject<Item>> WANDS = new LinkedHashMap<>();

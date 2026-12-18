@@ -112,11 +112,13 @@ public final class WandGameTests {
     }
 
     private static void settings(ServerPlayer player, Operation operation, ShapeMode mode) {
-        new WandSettings(operation, mode, 1, false, 1).write(player.getMainHandItem());
+        new WandSettings(operation, mode, 1, false, 1, Extension.FULL).write(player.getMainHandItem());
     }
 
     @GameTest(template = "empty")
     public static void registrationRecipesPersistenceAndXp(GameTestHelper test) {
+        require(net.minecraftforge.fml.ModList.get().getModContainerById("buildwand").orElseThrow()
+            .getModInfo().getDisplayName().equals("MagicBuildWand"), "public name with the original internal mod ID");
         int[] capacities = {25, 50, 100, 250, 500, 1000, 1_000_000};
         int index = 0;
         for (String tier : BuildWand.WANDS.keySet()) {
@@ -132,8 +134,9 @@ public final class WandGameTests {
         for (int slot = 0; slot < 9; slot++) tools.setStackInSlot(slot, new ItemStack(Items.IRON_PICKAXE));
         require(!tools.isItemValid(0, new ItemStack(Items.DIAMOND_SWORD)), "tool filter");
         WandItem.wear(stack, 125);
-        var options = new WandSettings(Operation.REPLACE, ShapeMode.CIRCLE, 7, true, 25);
+        var options = new WandSettings(Operation.REPLACE, ShapeMode.CIRCLE, 7, true, 25, Extension.FULL);
         options.write(stack);
+        stack.getOrCreateTag().remove("Extension");
         var reloaded = ItemStack.of(stack.save(new CompoundTag()));
         require(WandItem.remaining(reloaded) == 0 && !reloaded.isEmpty(), "depleted wand survived save and reload");
         require(WandSettings.read(reloaded).equals(options), "settings persistence");
@@ -351,7 +354,7 @@ public final class WandGameTests {
         var player = player(test);
         ItemStack stack = player.getMainHandItem();
         WandItem.wear(stack, ((WandItem) stack.getItem()).durability - 1);
-        new WandSettings(Operation.PLACE, ShapeMode.DIRECTION, 1, false, 5).write(stack);
+        new WandSettings(Operation.PLACE, ShapeMode.DIRECTION, 1, false, 5, Extension.FULL).write(stack);
         test.setBlock(BASE, Blocks.STONE);
         player.getInventory().setItem(35, new ItemStack(Items.STONE, 5));
         click(test, player, BASE, Direction.UP);
@@ -376,7 +379,7 @@ public final class WandGameTests {
     public static void earlyCapacityAndCompatibleSettings(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
-        var settings = new WandSettings(Operation.PLACE, ShapeMode.CUBE, 1, false, 1);
+        var settings = new WandSettings(Operation.PLACE, ShapeMode.CUBE, 1, false, 1, Extension.FULL);
         settings.write(player.getMainHandItem());
         ItemStack saved = ItemStack.of(player.getMainHandItem().save(new CompoundTag()));
         player.getInventory().setItem(0, saved);
@@ -419,7 +422,7 @@ public final class WandGameTests {
             if (event.getEntity() == player) firstPlacement.compareAndSet(null, event.getPos().immutable());
         };
         MinecraftForge.EVENT_BUS.addListener(record);
-        var selection = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, false, 1);
+        var selection = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, false, 1, Extension.FULL);
         require(Selection.radius(selection, edge.subtract(center)) == 125, "exact sphere radius");
         var hit = new BlockHitResult(Vec3.atCenterOf(edge), Direction.UP, edge, false);
         java.util.Iterator<BlockPos> all = Selection.positions(level, selection, center, hit, Direction.NORTH);
@@ -591,7 +594,7 @@ public final class WandGameTests {
         var player = new TestPlayer(level);
         player.setGameMode(GameType.CREATIVE);
         player.getInventory().setItem(0, wand("netherite"));
-        var settings = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1);
+        var settings = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.FULL);
         settings.write(player.getMainHandItem());
         player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
         BlockPos center = new BlockPos(500, 120, 0);
@@ -649,6 +652,215 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
+    @GameTest(template = "empty", batch = "area-diagonals", timeoutTicks = 150)
+    public static void areaFollowsStairsInOnePlaneForAllOperations(GameTestHelper test) {
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        BlockPos start = new BlockPos(1, 1, 3);
+        List<BlockPos> stairs = List.of(start, start.east(), start.east(2),
+            start.east(3).above(), start.east(4).above(2), start.east(5).above(3));
+        for (BlockPos pos : stairs) test.setBlock(pos, Blocks.STONE);
+        BlockPos disconnected = start.above(4);
+        BlockPos otherLayer = start.north();
+        BlockPos obstruction = start.east().south();
+        test.setBlock(disconnected, Blocks.STONE);
+        test.setBlock(otherLayer, Blocks.STONE);
+        test.setBlock(obstruction, Blocks.DIRT);
+
+        settings(player, Operation.PLACE, ShapeMode.AREA);
+        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        click(test, player, start, Direction.SOUTH);
+        test.startSequence()
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "placement finished"))
+            .thenExecute(() -> {
+                for (BlockPos pos : stairs) {
+                    test.assertBlockPresent(pos.south().equals(obstruction) ? Blocks.DIRT : Blocks.GLASS, pos.south());
+                }
+                test.assertBlockPresent(Blocks.AIR, disconnected.south());
+                settings(player, Operation.REPLACE, ShapeMode.AREA);
+                player.getInventory().offhand.set(0, new ItemStack(Items.OAK_PLANKS));
+                click(test, player, start, Direction.SOUTH);
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "replacement finished"))
+            .thenExecute(() -> {
+                for (BlockPos pos : stairs) test.assertBlockPresent(Blocks.OAK_PLANKS, pos);
+                test.assertBlockPresent(Blocks.STONE, otherLayer);
+                test.assertBlockPresent(Blocks.STONE, disconnected);
+                settings(player, Operation.DESTROY, ShapeMode.AREA);
+                player.getInventory().offhand.set(0, ItemStack.EMPTY);
+                click(test, player, start, Direction.SOUTH);
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "destruction finished"))
+            .thenExecute(() -> {
+                for (BlockPos pos : stairs) test.assertBlockPresent(Blocks.AIR, pos);
+                test.assertBlockPresent(Blocks.DIRT, obstruction);
+                test.assertBlockPresent(Blocks.STONE, otherLayer);
+                test.assertBlockPresent(Blocks.STONE, disconnected);
+            }).thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "destruction-filter", timeoutTicks = 250)
+    public static void destructionFilterAppliesToEveryMode(GameTestHelper test) {
+        var level = test.getLevel();
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        BlockPos start = new BlockPos(356, 200, 356);
+        BlockPos middle = start.east(), end = start.east(2);
+        var chunks = loadTestChunks(level, start.offset(-3, 0, -3), start.offset(3, 0, 3));
+        var sequence = test.startSequence();
+        for (ShapeMode mode : ShapeMode.values()) {
+            sequence.thenExecute(() -> {
+                level.setBlockAndUpdate(start, Blocks.STONE.defaultBlockState());
+                level.setBlockAndUpdate(middle, Blocks.STONE.defaultBlockState());
+                level.setBlockAndUpdate(end, Blocks.DIRT.defaultBlockState());
+                new WandSettings(Operation.DESTROY, mode, 7, false, 3, Extension.FULL).write(player.getMainHandItem());
+                player.getInventory().offhand.set(0, new ItemStack(Items.STONE, 16));
+                if (mode.twoPoints()) {
+                    select(player, start, end);
+                } else {
+                    boolean direction = mode == ShapeMode.DIRECTION;
+                    BlockPos target = direction ? end : start;
+                    player.setPos(target.getX() + 0.5, target.getY() + 1.1, target.getZ() + 0.5);
+                    clickAbsolute(player, target, direction ? Direction.EAST : Direction.UP);
+                }
+                require(WandServer.busy(player), "queued " + mode);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "finished " + mode))
+                .thenExecute(() -> {
+                    require(level.getBlockState(start).isAir() && level.getBlockState(middle).isAir(), "matched stone in " + mode);
+                    require(level.getBlockState(end).is(Blocks.DIRT), "unmatched dirt was preserved in " + mode);
+                    require(player.getOffhandItem().is(Items.STONE) && player.getOffhandItem().getCount() == 16,
+                        "offhand filter was preserved in " + mode);
+                });
+        }
+        sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "destruction-filter", timeoutTicks = 150)
+    public static void survivalFilterSnapshotKeepsToolWearAndTorchVariants(GameTestHelper test) {
+        var player = player(test);
+        var held = player.getMainHandItem();
+        var filter = Materials.destructionFilter(new ItemStack(Items.TORCH));
+        require(Materials.matchesDestructionFilter(Blocks.TORCH.defaultBlockState(), filter)
+            && Materials.matchesDestructionFilter(Blocks.WALL_TORCH.defaultBlockState(), filter)
+            && !Materials.matchesDestructionFilter(Blocks.REDSTONE_TORCH.defaultBlockState(), filter),
+            "torch filter includes ordinary standing and wall torch only");
+        WandItem.tools(held).setStackInSlot(0, new ItemStack(Items.IRON_PICKAXE));
+        BlockPos last = BASE.east(2);
+        test.setBlock(BASE, Blocks.STONE);
+        test.setBlock(BASE.east(), Blocks.DIRT);
+        test.setBlock(last, Blocks.STONE);
+        var firstFilter = new ItemStack(Items.STONE, 4);
+        player.getInventory().offhand.set(0, firstFilter);
+        settings(player, Operation.DESTROY, ShapeMode.FILL);
+        select(player, test.absolutePos(BASE), test.absolutePos(last));
+        require(WandServer.busy(player), "survival job accepted");
+        player.getInventory().setItem(1, firstFilter);
+        player.getInventory().offhand.set(0, new ItemStack(Items.DIRT, 6));
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "destruction finished"))
+            .thenExecute(() -> {
+                test.assertBlockPresent(Blocks.AIR, BASE);
+                test.assertBlockPresent(Blocks.DIRT, BASE.east());
+                test.assertBlockPresent(Blocks.AIR, last);
+                require(WandItem.wear(held) == 2 && WandItem.tools(held).getStackInSlot(0).getDamageValue() == 2,
+                    "only the matched blocks wear the wand and pickaxe");
+                require(firstFilter.getCount() == 4 && player.getOffhandItem().getCount() == 6,
+                    "neither filter stack was spent");
+            }).thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "extension", timeoutTicks = 150)
+    public static void extensionMenuPersistsAndPlaneIntersectionsAreChargedOnce(GameTestHelper test) {
+        var player = player(test);
+        var level = test.getLevel();
+        player.getInventory().setItem(0, wand("diamond"));
+        var stack = player.getMainHandItem();
+        var menu = new WandMenu(1, player.getInventory(), 0, true);
+        require(!menu.clickMenuButton(player, WandMenu.UPPER), "Area has no extension control");
+        settings(player, Operation.PLACE, ShapeMode.SQUARE);
+        require(menu.clickMenuButton(player, 11) && menu.clickMenuButton(player, 12), "enable all planes");
+        require(menu.clickMenuButton(player, WandMenu.UPPER), "choose the upper extension");
+        var shape = WandSettings.read(ItemStack.of(stack.save(new CompoundTag())));
+        require(shape.extension() == Extension.UPPER && shape.planes() == 7, "extension and planes saved per item");
+        require(WandSettings.read(wand("diamond")).extension() == Extension.FULL, "another wand uses the default");
+
+        BlockPos center = new BlockPos(344, 210, 344);
+        BlockPos last = center.east(2);
+        var chunks = loadTestChunks(level, center.offset(-3, 0, -3), center.offset(3, 0, 3));
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-2, -2, -2), center.offset(2, 2, 2))) {
+            level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+        level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(last, Blocks.STONE.defaultBlockState());
+        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS, 64));
+        select(player, center, last);
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "placement finished"))
+            .thenExecute(() -> {
+                // XZ, XY and YZ contribute 15 blocks each. Their axis intersections reduce the union to 35.
+                // Two selection points were occupied already.
+                int placed = countBlocks(level, center.offset(-2, -2, -2), center.offset(2, 2, 2), Blocks.GLASS);
+                require(placed == 33 && WandItem.wear(stack) == placed, "unique placement and wear for three planes: " + placed);
+                require(player.getOffhandItem().getCount() == 64 - placed, "intersections do not spend extra glass");
+                require(level.getBlockState(center.below()).isAir() && level.getBlockState(center.north()).is(Blocks.GLASS),
+                    "same center with upper Y and north Z");
+                unloadTestChunks(level, chunks);
+            }).thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "extension")
+    public static void geometryHasBothHalvesAndThePreviewReachesRadius150(GameTestHelper test) {
+        var level = test.getLevel();
+        BlockPos origin = new BlockPos(0, 120, 0);
+        BlockPos edge = origin.offset(4, 4, 4);
+        var hit = new BlockHitResult(Vec3.atCenterOf(edge), Direction.UP, edge, false);
+        for (ShapeMode mode : new ShapeMode[]{ShapeMode.CIRCLE, ShapeMode.SQUARE, ShapeMode.SPHERE, ShapeMode.CUBE}) {
+            for (boolean hollow : new boolean[]{false, true}) {
+                for (int planes = 1; planes <= 7; planes++) {
+                    Set<BlockPos> full = geometry(level, origin, hit,
+                        new WandSettings(Operation.PLACE, mode, planes, hollow, 1, Extension.FULL));
+                    for (Extension half : new Extension[]{Extension.UPPER, Extension.LOWER}) {
+                        Set<BlockPos> expected = new HashSet<>();
+                        if (mode.planar()) {
+                            for (int plane = 1; plane <= 4; plane *= 2) {
+                                if ((planes & plane) == 0) continue;
+                                var single = new WandSettings(Operation.PLACE, mode, plane, hollow, 1, Extension.FULL);
+                                for (BlockPos pos : geometry(level, origin, hit, single)) {
+                                    if (half.includes(plane == 1 ? -pos.getZ() : pos.getY())) expected.add(pos);
+                                }
+                            }
+                        } else {
+                            for (BlockPos pos : full) if (half.includes(pos.getY())) expected.add(pos);
+                        }
+                        var options = new WandSettings(Operation.DESTROY, mode, planes, hollow, 1, half);
+                        require(geometry(level, origin, hit, options).equals(expected), "exact extension subset " + options);
+                    }
+                }
+            }
+        }
+        var sphere = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.UPPER);
+        var guide = PreviewGeometry.guide(sphere, origin, origin.east(150), level.getMinBuildHeight(), level.getMaxBuildHeight(), 25);
+        require(guide.size() < 1000, "large guide has bounded geometry");
+        var vertices = guide.stream().flatMap(line -> java.util.stream.Stream.of(line.from(), line.to())).toList();
+        Vec3 center = Vec3.atCenterOf(origin);
+        require(vertices.stream().anyMatch(vertex -> vertex.x >= center.x + 149.9)
+            && vertices.stream().anyMatch(vertex -> vertex.x <= center.x - 149.9)
+            && vertices.stream().anyMatch(vertex -> vertex.z <= center.z - 149.9)
+            && vertices.stream().anyMatch(vertex -> vertex.z >= center.z + 149.9)
+            && vertices.stream().anyMatch(vertex -> vertex.y >= center.y + 149.9)
+            && vertices.stream().allMatch(vertex -> vertex.y >= center.y - 1e-8),
+            "radius-150 guide reaches all sides of the selected hemisphere");
+        test.succeed();
+    }
+
+    private static Set<BlockPos> geometry(ServerLevel level, BlockPos origin, BlockHitResult hit, WandSettings options) {
+        Set<BlockPos> points = new HashSet<>();
+        var positions = Selection.positions(level, options, origin, hit, Direction.NORTH);
+        while (positions.hasNext()) {
+            BlockPos pos = positions.next();
+            if (pos != null) require(points.add(pos.subtract(origin)), "duplicate position in " + options + " at " + pos);
+        }
+        return points;
+    }
+
     @GameTest(template = "empty")
     public static void geometryAndNineDirections(GameTestHelper test) {
         BlockPos origin = test.absolutePos(BASE);
@@ -657,7 +869,7 @@ public final class WandGameTests {
         for (ShapeMode mode : new ShapeMode[]{ShapeMode.CIRCLE, ShapeMode.SQUARE, ShapeMode.SPHERE, ShapeMode.CUBE}) {
             for (boolean hollow : new boolean[]{false, true}) {
                 for (int planes : new int[]{1, 2, 4, 7}) {
-                    var settings = new WandSettings(Operation.PLACE, mode, planes, hollow, 1);
+                    var settings = new WandSettings(Operation.PLACE, mode, planes, hollow, 1, Extension.FULL);
                     var hit = new BlockHitResult(Vec3.atCenterOf(origin.east(3)), Direction.UP, origin.east(3), false);
                     int r = Selection.radius(settings, new BlockPos(3, 0, 0));
                     var iterator = Selection.positions(test.getLevel(), settings, origin, hit, Direction.NORTH);

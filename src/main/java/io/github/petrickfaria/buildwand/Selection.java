@@ -26,7 +26,8 @@ final class Selection {
             case FILL -> new Volume(anchor, Box.between(BlockPos.ZERO, end.subtract(anchor)).clipHeight(level, anchor), settings, 0);
             default -> {
                 int radius = radius(settings, end.subtract(anchor));
-                Box limits = new Box(-radius, -radius, -radius, radius, radius, radius).clipHeight(level, anchor);
+                Box limits = new Box(-radius, -radius, -radius, radius, radius, radius)
+                    .clipHeight(level, anchor).clipExtension(settings.extension());
                 if (settings.mode() == ShapeMode.SPHERE && settings.hollow()) yield new HollowSphere(anchor, limits, radius);
                 yield new Volume(anchor, limits, settings, radius);
             }
@@ -103,25 +104,30 @@ final class Selection {
     static boolean includes(WandSettings settings, int radius, int x, int y, int z) {
         int a = Math.abs(x), b = Math.abs(y), c = Math.abs(z);
         int edge = Math.max(a, Math.max(b, c));
+        Extension extension = settings.extension();
+        boolean xz = y == 0 && (settings.planes() & 1) != 0 && extension.includes(-z);
+        boolean xy = z == 0 && (settings.planes() & 2) != 0 && extension.includes(y);
+        boolean yz = x == 0 && (settings.planes() & 4) != 0 && extension.includes(y);
         return switch (settings.mode()) {
             case FILL -> true;
-            case CUBE -> edge <= radius && (!settings.hollow() || edge == radius);
+            case CUBE -> extension.includes(y) && edge <= radius && (!settings.hollow() || edge == radius);
             case SPHERE -> {
                 long limit = (long) radius * radius;
-                yield norm(a, b, c) <= limit && (!settings.hollow() ||
+                yield extension.includes(y) && norm(a, b, c) <= limit && (!settings.hollow() ||
                     norm(a + 1, b, c) > limit || norm(a, b + 1, c) > limit || norm(a, b, c + 1) > limit);
             }
-            case CIRCLE -> (y == 0 && (settings.planes() & 1) != 0 && disk(x, z, radius, settings.hollow()))
-                || (z == 0 && (settings.planes() & 2) != 0 && disk(x, y, radius, settings.hollow()))
-                || (x == 0 && (settings.planes() & 4) != 0 && disk(y, z, radius, settings.hollow()));
-            case SQUARE -> edge <= radius && (!settings.hollow() || edge == radius)
-                && ((y == 0 && (settings.planes() & 1) != 0) || (z == 0 && (settings.planes() & 2) != 0)
-                    || (x == 0 && (settings.planes() & 4) != 0));
+            case CIRCLE -> (xz && disk(x, z, radius, settings.hollow()))
+                || (xy && disk(x, y, radius, settings.hollow()))
+                || (yz && disk(y, z, radius, settings.hollow()));
+            case SQUARE -> edge <= radius && (!settings.hollow() || edge == radius) && (xz || xy || yz);
             default -> false;
         };
     }
 
     private static final class Surface implements Iterator<BlockPos> {
+        private static final int[][] NEIGHBORS = {
+            {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {-1, 1}, {1, -1}, {1, 1}
+        };
         private final Level level;
         private final Direction face;
         private final boolean place;
@@ -143,9 +149,13 @@ final class Selection {
         @Override public BlockPos next() {
             BlockPos pos = BlockPos.of(queue.dequeueLong());
             if (level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos) || !level.getBlockState(pos).is(block)) return null;
-            for (Direction side : Direction.values()) {
-                if (side.getAxis() == face.getAxis()) continue;
-                long neighbor = pos.relative(side).asLong();
+            for (int[] offset : NEIGHBORS) {
+                int a = offset[0], b = offset[1];
+                long neighbor = switch (face.getAxis()) {
+                    case X -> pos.offset(0, a, b).asLong();
+                    case Y -> pos.offset(a, 0, b).asLong();
+                    case Z -> pos.offset(a, b, 0).asLong();
+                };
                 if (visited.add(neighbor)) queue.enqueue(neighbor);
             }
             return place ? pos.relative(face) : pos;
@@ -153,6 +163,14 @@ final class Selection {
     }
 
     private record Box(int x0, int y0, int z0, int x1, int y1, int z1) {
+        Box clipExtension(Extension extension) {
+            return switch (extension) {
+                case FULL -> this;
+                case UPPER -> new Box(x0, Math.max(y0, 0), z0, x1, y1, z1);
+                case LOWER -> new Box(x0, y0, z0, x1, Math.min(y1, 0), z1);
+            };
+        }
+
         Box clipHeight(Level level, BlockPos origin) {
             return new Box(x0, Math.max(y0, level.getMinBuildHeight() - origin.getY()), z0,
                 x1, Math.min(y1, level.getMaxBuildHeight() - 1 - origin.getY()), z1);

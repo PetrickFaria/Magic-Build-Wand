@@ -2,9 +2,9 @@ plugins {
     id 'net.minecraftforge.gradle' version '6.0.54'
 }
 
-version = '1.0.2'
+version = '1.0.3'
 group = 'io.github.petrickfaria.buildwand'
-base.archivesName = 'buildwand'
+base.archivesName = 'MagicBuildWand'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 sourceSets {
