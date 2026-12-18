@@ -3,12 +3,15 @@ package io.github.petrickfaria.buildwand;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Registry;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
@@ -16,6 +19,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -23,7 +28,9 @@ import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -72,6 +79,36 @@ public final class WandGameTests {
     private static void clickAbsolute(ServerPlayer player, BlockPos pos, Direction face) {
         Vec3 hit = Vec3.atCenterOf(pos).add(Vec3.atLowerCornerOf(face.getNormal()).scale(0.5));
         WandServer.activate(player, new BlockHitResult(hit, face, pos, false));
+    }
+
+    private static void select(ServerPlayer player, BlockPos first, BlockPos last) {
+        for (BlockPos vertex : new BlockPos[]{first, last}) {
+            player.setPos(vertex.getX() + 0.5, vertex.getY() + 1.1, vertex.getZ() + 0.5);
+            clickAbsolute(player, vertex, Direction.UP);
+        }
+    }
+
+    private static List<ChunkPos> loadTestChunks(ServerLevel level, BlockPos min, BlockPos max) {
+        List<ChunkPos> added = new ArrayList<>();
+        for (int z = min.getZ() >> 4; z <= max.getZ() >> 4; z++) {
+            for (int x = min.getX() >> 4; x <= max.getX() >> 4; x++) {
+                if (level.setChunkForced(x, z, true)) added.add(new ChunkPos(x, z));
+                level.getChunk(x, z);
+            }
+        }
+        return added;
+    }
+
+    private static void unloadTestChunks(ServerLevel level, List<ChunkPos> added) {
+        for (ChunkPos chunk : added) level.setChunkForced(chunk.x, chunk.z, false);
+    }
+
+    private static int countBlocks(ServerLevel level, BlockPos min, BlockPos max, Block block) {
+        int count = 0;
+        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
+            if (level.getBlockState(pos).is(block)) count++;
+        }
+        return count;
     }
 
     private static void settings(ServerPlayer player, Operation operation, ShapeMode mode) {
@@ -420,6 +457,194 @@ public final class WandGameTests {
                 for (BlockPos vertex : new BlockPos[]{center, edge}) {
                     level.setChunkForced(vertex.getX() >> 4, vertex.getZ() >> 4, false);
                 }
+            })
+            .thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "continuation", timeoutTicks = 300)
+    public static void activeBuildKeepsOriginalMaterialSettingsAndMovedWand(GameTestHelper test) {
+        var player = player(test);
+        ServerLevel level = test.getLevel();
+        BlockPos first = test.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos last = first.offset(7, 4, 7);
+        var inventory = player.getInventory();
+        inventory.setItem(0, wand("diamond"));
+        ItemStack initial = player.getMainHandItem();
+        settings(player, Operation.PLACE, ShapeMode.FILL);
+        initial.getOrCreateTag().put("UnrelatedData", new CompoundTag());
+        inventory.offhand.set(0, new ItemStack(Items.GLASS, 64));
+        for (int i = 10; i < 15; i++) inventory.setItem(i, new ItemStack(Items.GLASS, 64));
+        level.setBlockAndUpdate(first, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(last, Blocks.OAK_PLANKS.defaultBlockState());
+        select(player, first, last);
+        require(WandServer.busy(player), "fill registered before changing selection");
+
+        WandMenu menu = new WandMenu(2, inventory, 0, true);
+        player.containerMenu = menu;
+        require(menu.clickMenuButton(player, 3 + ShapeMode.DIRECTION.ordinal()), "settings for the next operation can be edited");
+        require(menu.clickMenuButton(player, Operation.DESTROY.ordinal()), "operation selector stays enabled");
+        require(WandSettings.read(initial).operation() == Operation.DESTROY, "future edit was stored");
+
+        player.containerMenu = player.inventoryMenu;
+        // Model inventory clicks that copy stacks and then temporarily put them on the cursor.
+        ItemStack moved = initial.copy();
+        inventory.setItem(0, new ItemStack(Items.STICK));
+        player.inventoryMenu.setCarried(moved);
+        inventory.selected = 1;
+        player.setPos(first.getX() + 13, first.getY() + 10, first.getZ() + 13);
+        player.setShiftKeyDown(true);
+        WandServer.activate(player, new BlockHitResult(Vec3.atCenterOf(last), Direction.UP, last, false));
+        player.setShiftKeyDown(false);
+        require(WandServer.busy(player), "sneak-right-click cannot cancel active work");
+        inventory.offhand.set(0, new ItemStack(Items.COBBLESTONE, 64));
+
+        test.runAtTickTime(4, () -> {
+            require(WandItem.wear(moved) > 0, "the operation charges its wand even while it is on the cursor");
+            inventory.setItem(21, moved.copy());
+            player.inventoryMenu.setCarried(ItemStack.EMPTY);
+        });
+        test.startSequence()
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "moved-wand operation completed"))
+            .thenExecute(() -> {
+                ItemStack originalInBackpack = inventory.getItem(21);
+                require(countBlocks(level, first, last, Blocks.GLASS) == 318, "entire original fill completed");
+                require(WandItem.wear(originalInBackpack) == 318, "only original wand paid and all moved wear persisted");
+                require(WandItem.operationId(originalInBackpack) == null, "the finished job released the wand binding");
+                require(WandSettings.read(originalInBackpack).mode() == ShapeMode.DIRECTION, "future format persisted");
+                require(inventory.offhand.get(0).getCount() == 64, "changed offhand material was not used");
+                require(inventory.getItem(0).is(Items.STICK), "new hotbar item was left intact");
+            }).thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "continuation", timeoutTicks = 500)
+    public static void fillSkips8500OccupiedAndContinuesInTwoPasses(GameTestHelper test) {
+        var player = player(test);
+        var level = test.getLevel();
+        var inventory = player.getInventory();
+        inventory.setItem(0, wand("diamond"));
+        settings(player, Operation.PLACE, ShapeMode.FILL);
+        for (int slot = 1; slot <= 25; slot++) inventory.setItem(slot, new ItemStack(Items.GLASS, 64));
+        inventory.offhand.set(0, new ItemStack(Items.GLASS, 64));
+
+        BlockPos first = new BlockPos(320, 190, 320);
+        BlockPos last = first.offset(24, 19, 19);
+        var chunks = loadTestChunks(level, first, last);
+        var hit = new BlockHitResult(Vec3.atCenterOf(last), Direction.UP, last, false);
+        var cursors = Selection.positions(level, WandSettings.read(player.getMainHandItem()), first, hit, Direction.NORTH);
+        BlockPos slab = first.east().above();
+        BlockPos torch = first.above();
+        for (int i = 0; cursors.hasNext(); ) {
+            BlockPos pos = cursors.next();
+            if (pos == null || pos.equals(last)) continue;
+            level.setBlock(pos, ++i < 8500 ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState(),
+                Block.UPDATE_CLIENTS);
+        }
+        level.setBlockAndUpdate(last, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(slab, Blocks.STONE_SLAB.defaultBlockState());
+        level.setBlockAndUpdate(torch, Blocks.TORCH.defaultBlockState());
+        int initialSupply = Materials.count(player, new ItemStack(Items.GLASS));
+        select(player, first, last);
+
+        test.startSequence()
+            .thenWaitUntil(() -> {
+                WandServer.Progress progress = WandServer.progress(player);
+                require(progress.scan().occupied() >= 1000 && progress.processed() == 0,
+                    "search through the occupied prefix advances without counting placements");
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "first fill stopped at diamond capacity"))
+            .thenExecute(() -> {
+                require(player.lastMessage.equals("buildwand.stop_capacity"), "capacity ended the first fill");
+                require(countBlocks(level, first, last, Blocks.GLASS) == 1000, "first fill placed exactly 1,000");
+                require(WandItem.wear(player.getMainHandItem()) == 1000, "occupied prefix cost no wear");
+                require(Materials.count(player, new ItemStack(Items.GLASS)) == initialSupply - 1000,
+                    "occupied prefix cost no materials");
+                inventory.offhand.set(0, inventory.removeItemNoUpdate(25));
+                select(player, first, last);
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "remaining fill completed"))
+            .thenExecute(() -> {
+                require(countBlocks(level, first, last, Blocks.GLASS) == 1500, "second fill placed just the remaining 500");
+                require(WandItem.wear(player.getMainHandItem()) == 1500, "only the additional 500 used wear");
+                require(Materials.count(player, new ItemStack(Items.GLASS)) == initialSupply - 1500,
+                    "only the additional 500 used materials");
+                require(level.getBlockState(slab).is(Blocks.STONE_SLAB) && level.getBlockState(torch).is(Blocks.TORCH),
+                    "non-full and different blocks were preserved");
+                Materials.take(player, new ItemStack(Items.GLASS), initialSupply - 1500);
+                select(player, first, last);
+                require(WandServer.busy(player), "full-area scan registered: " + player.lastMessage);
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "completed scan of the filled area"))
+            .thenExecute(() -> {
+                require(player.lastMessage.equals("buildwand.already_full"), "fully occupied selection reports that it is filled: " + player.lastMessage);
+                require(WandItem.wear(player.getMainHandItem()) == 1500, "full selection cost no wear");
+                unloadTestChunks(level, chunks);
+            })
+            .thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "hollow-sphere", timeoutTicks = 15000)
+    public static void radius150HollowSphereResumesAndCompletes(GameTestHelper test) {
+        // Use an empty dimension with enough vertical space for the entire sphere.
+        var key = ResourceKey.create(Registry.DIMENSION_REGISTRY, new ResourceLocation(BuildWand.ID, "test_void"));
+        var level = test.getLevel().getServer().getLevel(key);
+        require(level != null, "Void dimension is available for the sphere test");
+        var player = new TestPlayer(level);
+        player.setGameMode(GameType.CREATIVE);
+        player.getInventory().setItem(0, wand("netherite"));
+        var settings = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1);
+        settings.write(player.getMainHandItem());
+        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        BlockPos center = new BlockPos(500, 120, 0);
+        BlockPos edge = center.east(150);
+        List<ChunkPos> chunks = loadTestChunks(level, center.offset(-150, 0, -150), center.offset(150, 0, 150));
+        var hit = new BlockHitResult(Vec3.atCenterOf(edge), Direction.UP, edge, false);
+        var shellPositions = Selection.positions(level, settings, center, hit, Direction.NORTH);
+        while (shellPositions.hasNext()) {
+            BlockPos pos = shellPositions.next();
+            if (pos != null && !level.getBlockState(pos).isAir()) {
+                level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+        }
+        level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(edge, Blocks.STONE.defaultBlockState());
+        select(player, center, edge);
+        player.setPos(center.getX() + 0.5, 300, center.getZ() + 0.5);
+
+        WandMenu menu = new WandMenu(2, player.getInventory(), 0, true);
+        player.containerMenu = menu;
+        test.startSequence()
+            .thenWaitUntil(() -> require(menu.progress().processed() >= 1024, "initial sphere batch built over many ticks"))
+            .thenExecute(() -> {
+                require(menu.clickMenuButton(player, WandMenu.CANCEL), "manual cancellation used the menu");
+                require(!WandServer.busy(player), "cancellation freed the queue immediately");
+                player.containerMenu = player.inventoryMenu;
+                select(player, center, edge);
+                player.setPos(center.getX() + 0.5, 300, center.getZ() + 0.5);
+                require(WandServer.busy(player), "same sphere began a continuation immediately");
+            })
+            .thenWaitUntil(() -> require(WandServer.progress(player).scan().occupied() >= 1000,
+                "continuation recognizes the existing shell"))
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "reselected sphere completed"))
+            .thenExecute(() -> {
+                require(player.lastMessage.equals("buildwand.completed"), "sphere completed without a premature stop");
+                var selection = Selection.positions(level, settings, center, hit, Direction.NORTH);
+                int shell = 0;
+                while (selection.hasNext()) {
+                    BlockPos pos = selection.next();
+                    if (pos == null) continue;
+                    require(!level.getBlockState(pos).isAir(), "unfilled hollow sphere position " + pos);
+                    shell++;
+                }
+                require(shell == 233_970 && level.getBlockState(edge).is(Blocks.STONE),
+                    "all shell positions filled and occupied vertex preserved");
+                require(level.getBlockState(center.above()).isAir(), "hollow sphere interior preserved");
+                select(player, center, edge);
+                require(WandServer.busy(player), "full-sphere scan registered: " + player.lastMessage);
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "completed-sphere scan finished"))
+            .thenExecute(() -> {
+                require(player.lastMessage.equals("buildwand.already_full"), "the completed sphere reports it is filled: " + player.lastMessage);
+                unloadTestChunks(level, chunks);
             })
             .thenSucceed();
     }

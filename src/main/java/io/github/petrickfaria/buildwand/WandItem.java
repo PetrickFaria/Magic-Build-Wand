@@ -23,6 +23,7 @@ import net.minecraftforge.common.ToolActions;
 import net.minecraftforge.items.ItemStackHandler;
 
 import java.util.List;
+import java.util.UUID;
 
 final class WandItem extends Item {
     final int capacity;
@@ -45,6 +46,21 @@ final class WandItem extends Item {
 
     static int remaining(ItemStack stack) {
         return ((WandItem) stack.getItem()).durability - wear(stack);
+    }
+
+    // An operation follows the same wand through vanilla inventory moves, including copies made by the menu.
+    static UUID operationId(ItemStack stack) {
+        CompoundTag tag = stack.getTag();
+        return stack.getItem() instanceof WandItem && tag != null && tag.hasUUID("ActiveOperation")
+            ? tag.getUUID("ActiveOperation") : null;
+    }
+
+    static void bindOperation(ItemStack stack, UUID id) {
+        stack.getOrCreateTag().putUUID("ActiveOperation", id);
+    }
+
+    static void unbindOperation(ItemStack stack, UUID id) {
+        if (id.equals(operationId(stack))) stack.getOrCreateTag().remove("ActiveOperation");
     }
 
     static boolean accepts(ItemStack stack) {
@@ -103,7 +119,7 @@ final class WandItem extends Item {
     @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
         if (hand != InteractionHand.MAIN_HAND || !player.isShiftKeyDown()) return InteractionResultHolder.pass(stack);
-        if (player instanceof ServerPlayer serverPlayer) WandServer.cancel(serverPlayer);
+        if (player instanceof ServerPlayer serverPlayer) Anchor.clear(serverPlayer.getMainHandItem());
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }
 

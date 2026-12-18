@@ -31,7 +31,6 @@ import java.util.Objects;
 final class WandPreview {
     private static final int MAX_MODELS = 96;
     private static final int MAX_OUTLINES = 192;
-    private static final int PREVIEW_PROBES = 350_000;
     private static final RenderType GHOST_LAYER = Sheets.translucentCullBlockSheet();
     private static Key key;
     private static Scan scan;
@@ -55,7 +54,11 @@ final class WandPreview {
         }
     }
 
-    private record Ghost(BlockPos pos, BlockState oldState, BlockState newState) {}
+    private record Ghost(BlockPos pos, BlockState oldState, BlockState newState) {
+        boolean matches(Level level) {
+            return level.hasChunkAt(pos) && level.getBlockState(pos) == oldState;
+        }
+    }
 
     static void tick() {
         Minecraft game = Minecraft.getInstance();
@@ -95,11 +98,12 @@ final class WandPreview {
             cursor, (int) (player.getXRot() / 15), settings, limit, material, supply, player.isCreative(),
             wand.hasTag() ? wand.getTag().getCompound("Tools").copy() : null);
         long now = player.level.getGameTime();
-        if (!next.equals(key) || scan == null || (scan.done && now >= refreshTick
-            && scan.ghosts.stream().anyMatch(ghost -> player.level.getBlockState(ghost.pos()) != ghost.oldState()))) {
+        if (!next.equals(key) || scan == null || (now >= refreshTick && (
+            scan.ghosts.stream().anyMatch(ghost -> !ghost.matches(player.level))
+            || scan.done && scan.ghosts.isEmpty()))) {
             key = next;
             scan = new Scan(player, target, next, wand);
-            refreshTick = now + 10;
+            refreshTick = now + 40;
         }
         scan.advance(player, target);
     }
@@ -111,8 +115,7 @@ final class WandPreview {
         final ItemStackHandler tools;
         final int[] expectedToolUses = new int[9];
         AABB bounds;
-        int examined;
-        int selected;
+        long selected;
         int processable;
         boolean done;
         boolean truncated;
@@ -132,13 +135,15 @@ final class WandPreview {
             Level level = player.level;
             int budget = 1_536;
             long deadline = System.nanoTime() + 1_750_000;
-            while (budget-- > 0 && examined < PREVIEW_PROBES && System.nanoTime() < deadline && positions.hasNext()) {
-                examined++;
+            int limit = Math.min(key.limit, key.supply);
+            while (budget-- > 0 && processable < limit && System.nanoTime() < deadline && positions.hasNext()) {
                 BlockPos pos = positions.next();
-                if (pos == null || level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos) ||
-                    !level.getWorldBorder().isWithinBounds(pos)) continue;
+                if (pos == null || level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) continue;
+                if (!level.hasChunkAt(pos)) {
+                    Selection.skipUnloadedRun(positions, pos);
+                    continue;
+                }
                 selected++;
-                if (processable >= Math.min(key.limit, key.supply)) continue;
                 BlockState current = level.getBlockState(pos);
                 boolean destroy = key.settings.operation() != Operation.PLACE;
                 if (destroy == current.isAir() || !Materials.supported(current)) continue;
@@ -157,11 +162,13 @@ final class WandPreview {
                     tools.setStackInSlot(slot, ItemStack.EMPTY);
                 }
                 processable++;
-                AABB cube = new AABB(pos);
-                bounds = bounds == null ? cube : bounds.minmax(cube);
+                if (key.settings.operation() != Operation.PLACE) {
+                    AABB cube = new AABB(pos);
+                    bounds = bounds == null ? cube : bounds.minmax(cube);
+                }
                 if (ghosts.size() < MAX_OUTLINES) ghosts.add(new Ghost(pos, current, planned));
             }
-            truncated = examined >= PREVIEW_PROBES && positions.hasNext();
+            truncated = processable >= limit && positions.hasNext();
             done = truncated || !positions.hasNext();
         }
     }
@@ -192,7 +199,8 @@ final class WandPreview {
             VertexConsumer ghosts = new TranslucentVertex(buffers.getBuffer(GHOST_LAYER));
             int models = 0;
             for (Ghost ghost : scan.ghosts) {
-                if (ghost.newState == null || models >= MAX_MODELS || ghost.pos.distToCenterSqr(camera.x, camera.y, camera.z) > 576) continue;
+                if (ghost.newState == null || models >= MAX_MODELS
+                    || ghost.pos.distToCenterSqr(camera.x, camera.y, camera.z) > 576 || !ghost.matches(game.level)) continue;
                 pose.pushPose();
                 pose.translate(ghost.pos.getX(), ghost.pos.getY(), ghost.pos.getZ());
                 if (!ghost.oldState.isAir()) {
@@ -211,6 +219,7 @@ final class WandPreview {
             float red = settings.operation() == Operation.PLACE ? 0.15F : 1F;
             float green = settings.operation() == Operation.DESTROY ? 0.15F : 0.95F;
             for (Ghost ghost : scan.ghosts) {
+                if (!ghost.matches(game.level)) continue;
                 BlockState state = ghost.newState == null ? ghost.oldState : ghost.newState;
                 var shape = state.getShape(game.level, ghost.pos);
                 if (shape.isEmpty()) LevelRenderer.renderLineBox(pose, lines, new AABB(ghost.pos).inflate(0.003), red, green, 0.18F, 1);

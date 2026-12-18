@@ -72,12 +72,12 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         buttons[WandMenu.SOLID].visible = settings.mode().geometric();
         buttons[WandMenu.SOLID].selected = !settings.hollow();
         buttons[WandMenu.LESS].visible = buttons[WandMenu.MORE].visible = settings.mode() == ShapeMode.DIRECTION;
-        for (int id = 0; id < WandMenu.CANCEL; id++) buttons[id].active = !busy;
-        buttons[WandMenu.LESS].active &= settings.length() > 1;
-        buttons[WandMenu.MORE].active &= settings.length() < 25;
+        buttons[WandMenu.LESS].active = settings.length() > 1;
+        buttons[WandMenu.MORE].active = settings.length() < 25;
         int repairCost = stack.getItem() instanceof WandItem ? (WandItem.wear(stack) + 9) / 10 : 0;
         buttons[WandMenu.REPAIR].setMessage(BuildWand.tr("repair", numbers.format(repairCost)));
-        buttons[WandMenu.REPAIR].active &= repairCost > 0;
+        buttons[WandMenu.REPAIR].active = !menu.wandInUse() && repairCost > 0;
+        buttons[WandMenu.UNDO].active = !busy;
         buttons[WandMenu.CANCEL].visible = busy;
     }
 
@@ -89,6 +89,18 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         renderBackground(pose);
         super.render(pose, mouseX, mouseY, partialTick);
         renderTooltip(pose, mouseX, mouseY);
+        var status = menu.progress();
+        if (menu.busy() && !status.undo() && isHovering(LEFT, 108, COLUMN_WIDTH, 34, mouseX, mouseY)) {
+            var scan = status.scan();
+            renderComponentTooltip(pose, java.util.List.of(
+                BuildWand.tr("scan_checked", numbers.format(scan.checked())),
+                BuildWand.tr("scan_occupied", numbers.format(scan.occupied())),
+                BuildWand.tr("scan_invalid", numbers.format(scan.invalid())),
+                BuildWand.tr("scan_empty", numbers.format(scan.empty())),
+                BuildWand.tr("scan_processed", numbers.format(status.processed())),
+                scan.pending() < 0 ? BuildWand.tr("scan_pending_unknown")
+                    : BuildWand.tr("scan_pending", numbers.format(scan.pending()))), mouseX, mouseY);
+        }
     }
 
     @Override protected void renderBg(PoseStack pose, float partialTick, int mouseX, int mouseY) {

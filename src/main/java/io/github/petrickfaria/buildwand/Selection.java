@@ -26,7 +26,9 @@ final class Selection {
             case FILL -> new Volume(anchor, Box.between(BlockPos.ZERO, end.subtract(anchor)).clipHeight(level, anchor), settings, 0);
             default -> {
                 int radius = radius(settings, end.subtract(anchor));
-                yield new Volume(anchor, new Box(-radius, -radius, -radius, radius, radius, radius).clipHeight(level, anchor), settings, radius);
+                Box limits = new Box(-radius, -radius, -radius, radius, radius, radius).clipHeight(level, anchor);
+                if (settings.mode() == ShapeMode.SPHERE && settings.hollow()) yield new HollowSphere(anchor, limits, radius);
+                yield new Volume(anchor, limits, settings, radius);
             }
         };
     }
@@ -35,12 +37,13 @@ final class Selection {
         return switch (settings.mode()) {
             case DIRECTION -> Math.min(limit, settings.length());
             case AREA -> limit;
-            default -> ((Volume) positions).upperBound(limit);
+            default -> positions instanceof HollowSphere sphere ? sphere.upperBound(limit) : ((Volume) positions).upperBound(limit);
         };
     }
 
     static void skipUnloadedRun(Iterator<BlockPos> positions, BlockPos pos) {
         if (positions instanceof Volume volume) volume.skipUnloadedRun(pos);
+        else if (positions instanceof HollowSphere sphere) sphere.skipUnloadedRun(pos);
     }
 
     static List<BlockPos> line(BlockHitResult hit, Direction facing, boolean place, int length) {
@@ -162,6 +165,101 @@ final class Selection {
         static Box between(BlockPos a, BlockPos b) {
             return new Box(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()),
                 Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()), Math.max(a.getZ(), b.getZ()));
+        }
+    }
+
+    // In a fixed Y/Z row the sphere shell consists of at most two intervals of X.
+    // Derive those intervals directly, so a hollow sphere never scans its solid interior.
+    private static final class HollowSphere implements Iterator<BlockPos> {
+        private final BlockPos origin;
+        private final Box limits;
+        private final int radius;
+        private final long squaredRadius;
+        private int ring;
+        private int row;
+        private int y;
+        private int z;
+        private int x = 1;
+        private int end;
+        private int outer;
+        private int nextStart;
+        private boolean hasPositiveInterval;
+
+        HollowSphere(BlockPos origin, Box limits, int radius) {
+            this.origin = origin;
+            this.limits = limits;
+            this.radius = radius;
+            this.squaredRadius = (long) radius * radius;
+            if (limits.size() == 0) ring = radius + 1;
+        }
+
+        int upperBound(int limit) {
+            if (radius > 16) return (int) Math.min(limit, 6L * (2L * radius + 1) * (2L * radius + 1));
+            var count = new HollowSphere(origin, limits, radius);
+            int total = 0;
+            while (total < limit && count.hasNext()) {
+                if (count.next() != null) total++;
+            }
+            return total;
+        }
+
+        @Override public boolean hasNext() {
+            return x <= end || hasPositiveInterval || ring <= radius;
+        }
+
+        @Override public BlockPos next() {
+            if (!hasNext()) throw new java.util.NoSuchElementException();
+            if (x > end) {
+                if (hasPositiveInterval) {
+                    x = nextStart;
+                    end = outer;
+                    hasPositiveInterval = false;
+                } else if (!nextRow()) return null;
+            }
+            return origin.offset(x++, y, z);
+        }
+
+        void skipUnloadedRun(BlockPos last) {
+            if (x <= end) x = Math.min(end, (last.getX() | 15) - origin.getX()) + 1;
+        }
+
+        private boolean nextRow() {
+            if (ring == 0) {
+                y = z = 0;
+                ring = 1;
+            } else {
+                int edge = 2 * ring;
+                int offset = row % edge;
+                switch (row / edge) {
+                    case 0 -> { y = -ring; z = -ring + offset; }
+                    case 1 -> { y = -ring + offset; z = ring; }
+                    case 2 -> { y = ring; z = ring - offset; }
+                    case 3 -> { y = ring - offset; z = -ring; }
+                    default -> throw new IllegalStateException("Invalid sphere row");
+                }
+                if (++row == 4 * edge) {
+                    row = 0;
+                    ring++;
+                }
+            }
+
+            if (y < limits.y0 || y > limits.y1) return false;
+            outer = extent(squaredRadius - norm(0, y, z));
+            if (outer < 0) return false;
+            int inner = Math.min(outer - 1, Math.min(
+                extent(squaredRadius - norm(0, Math.abs(y) + 1, z)),
+                extent(squaredRadius - norm(0, y, Math.abs(z) + 1))));
+            x = -outer;
+            end = inner < 0 ? outer : -inner - 1;
+            hasPositiveInterval = inner >= 0;
+            nextStart = inner + 1;
+            return true;
+        }
+
+        private static int extent(long square) {
+            if (square < 0) return -1;
+            int root = (int) Math.sqrt(square);
+            return (long) root * root > square ? root - 1 : root;
         }
     }
 

@@ -49,7 +49,6 @@ final class WandServer {
     private static final int MAX_BLOCKS_PER_TICK = 128;
     private static final int MAX_PROBES_PER_TICK = 2_048;
     private static final long TICK_BUDGET_NS = 4_000_000;
-    private static final int STALL_TICKS = 200;
     private static final Map<UUID, Work> ACTIVE = new LinkedHashMap<>();
     private static final Map<UUID, History> HISTORY = new LinkedHashMap<>();
     private static final ThreadLocal<Boolean> POSTING_EVENT = ThreadLocal.withInitial(() -> false);
@@ -58,7 +57,7 @@ final class WandServer {
 
     static void activate(ServerPlayer player, BlockHitResult hit) {
         if (player.isShiftKeyDown()) {
-            cancel(player);
+            WandItem.Anchor.clear(player.getMainHandItem());
             return;
         }
         ItemStack wand = player.getMainHandItem();
@@ -84,10 +83,6 @@ final class WandServer {
             say(player, "invalid_material");
             return;
         }
-        if (!player.isCreative() && !material.isEmpty() && Materials.source(player, material).isEmpty()) {
-            say(player, "stop_materials", 0);
-            return;
-        }
         WandItem.Anchor.clear(wand);
         BlockPos first = anchor == null ? hit.getBlockPos() : anchor.pos();
         Iterator<BlockPos> positions = Selection.positions(level, settings, first, hit, player.getDirection());
@@ -110,7 +105,6 @@ final class WandServer {
     }
 
     static void cancel(ServerPlayer player) {
-        WandItem.Anchor.clear(player.getMainHandItem());
         Work work = ACTIVE.remove(player.getUUID());
         if (work != null) work.finish(Stop.CANCELLED);
     }
@@ -132,8 +126,12 @@ final class WandServer {
         work.reportProgress();
     }
 
-    record Progress(boolean undo, int processed, int target) {
-        static final Progress IDLE = new Progress(false, 0, 0);
+    record Scan(int checked, int occupied, int invalid, int empty, int pending) {
+        static final Scan NONE = new Scan(0, 0, 0, 0, -1);
+    }
+
+    record Progress(boolean undo, int processed, int target, Scan scan) {
+        static final Progress IDLE = new Progress(false, 0, 0, Scan.NONE);
         int percentage() { return target == 0 ? 0 : Math.min(100, (int) ((long) processed * 100 / target)); }
     }
 
@@ -144,6 +142,10 @@ final class WandServer {
 
     static boolean busy(ServerPlayer player) {
         return ACTIVE.containsKey(player.getUUID());
+    }
+
+    static boolean inUse(ServerPlayer player, ItemStack wand) {
+        return ACTIVE.get(player.getUUID()) instanceof Build build && build.id.equals(WandItem.operationId(wand));
     }
 
     static void undo(ServerPlayer player) {
@@ -177,8 +179,8 @@ final class WandServer {
             ACTIVE.remove(id);
             Stop stop;
             try {
-                stop = job.valid() ? job.step(deadline, MAX_BLOCKS_PER_TICK / count, MAX_PROBES_PER_TICK / count)
-                    : Stop.INVALID;
+                stop = !job.valid() ? Stop.INVALID : job.nextWorldTick()
+                    ? job.step(deadline, MAX_BLOCKS_PER_TICK / count, MAX_PROBES_PER_TICK / count) : null;
             } catch (RuntimeException error) {
                 LogUtils.getLogger().error("Build Wand operation halted", error);
                 stop = Stop.FAILED;
@@ -194,7 +196,8 @@ final class WandServer {
     @SubscribeEvent
     public static void logout(PlayerEvent.PlayerLoggedOutEvent event) {
         UUID id = event.getEntity().getUUID();
-        ACTIVE.remove(id);
+        Work job = ACTIVE.remove(id);
+        if (job instanceof Build build) build.releaseWand();
         HISTORY.remove(id);
     }
 
@@ -238,8 +241,8 @@ final class WandServer {
 
     enum Stop {
         COMPLETE("completed"), CAPACITY("stop_capacity"), MATERIALS("stop_materials"),
-        DURABILITY("stop_durability"), UNLOADED("stop_unloaded"), STALLED("stop_stalled"),
-        INVALID("stop_invalid"), FAILED("stop_failed"), CANCELLED("cancelled");
+        DURABILITY("stop_durability"), UNLOADED("stop_unloaded"), FULL("already_full"),
+        WAND_UNAVAILABLE("stop_wand_unavailable"), INVALID("stop_invalid"), FAILED("stop_failed"), CANCELLED("cancelled");
 
         final String message;
         Stop(String message) { this.message = message; }
@@ -262,10 +265,19 @@ final class WandServer {
         final ServerPlayer player;
         final History history;
         long nextReport;
+        long lastWorldTick;
 
         Work(ServerPlayer player, History history) {
             this.player = player;
             this.history = history;
+            lastWorldTick = history.level.getGameTime();
+        }
+
+        boolean nextWorldTick() {
+            long now = history.level.getGameTime();
+            if (now == lastWorldTick) return false;
+            lastWorldTick = now;
+            return true;
         }
 
         boolean valid() {
@@ -289,7 +301,8 @@ final class WandServer {
     }
 
     private static final class Build extends Work {
-        final ItemStack wand;
+        final UUID id = UUID.randomUUID();
+        final ItemStack originalWand;
         final int capacity;
         final WandSettings settings;
         final ItemStack material;
@@ -297,15 +310,18 @@ final class WandServer {
         final Materials.Orientation orientation;
         final Iterator<BlockPos> positions;
         final int target;
-        long lastProgress;
+        final int selectionBound;
         boolean skippedUnloaded;
-        boolean unloadedSinceProgress;
+        int checked;
+        int occupied;
+        int invalid;
+        int empty;
         int processed;
 
         Build(ServerPlayer player, ItemStack wand, int capacity, WandSettings settings, ItemStack material,
               BlockHitResult hit, Iterator<BlockPos> positions) {
             super(player, new History(player.getLevel(), player.isCreative(), material));
-            this.wand = wand;
+            this.originalWand = wand;
             this.capacity = capacity;
             this.settings = settings;
             this.material = material;
@@ -314,55 +330,99 @@ final class WandServer {
             this.positions = positions;
             int budget = history.creative ? capacity : Math.min(capacity, WandItem.remaining(wand));
             if (!history.creative && !material.isEmpty()) budget = Math.min(budget, Materials.count(player, material));
-            this.target = Selection.targetUpperBound(positions, settings, budget);
-            this.lastProgress = history.level.getGameTime();
+            this.selectionBound = settings.mode() == ShapeMode.AREA ? -1
+                : Selection.targetUpperBound(positions, settings, Integer.MAX_VALUE);
+            this.target = selectionBound < 0 ? budget : Math.min(budget, selectionBound);
+            WandItem.bindOperation(wand, id);
         }
 
-        @Override boolean valid() { return super.valid() && player.getMainHandItem() == wand; }
-        @Override Progress progress() { return new Progress(false, processed, Math.max(target, processed)); }
+        @Override Progress progress() {
+            int pending = selectionBound < 0 ? -1 : Math.max(0, selectionBound - checked);
+            return new Progress(false, processed, Math.max(target, processed),
+                new Scan(checked, occupied, invalid, empty, pending));
+        }
+
+        private ItemStack findWand() {
+            var inventory = player.getInventory();
+            ItemStack match = ItemStack.EMPTY;
+            for (int slot = 0; slot <= inventory.getContainerSize(); slot++) {
+                ItemStack candidate = slot == inventory.getContainerSize() ? player.containerMenu.getCarried()
+                    : inventory.getItem(slot);
+                if (!id.equals(WandItem.operationId(candidate))) continue;
+                if (candidate == originalWand) return candidate;
+                if (!match.isEmpty() && match != candidate) return ItemStack.EMPTY;
+                match = candidate;
+            }
+            return match;
+        }
+
+        void releaseWand() {
+            WandItem.unbindOperation(findWand(), id);
+            WandItem.unbindOperation(originalWand, id);
+        }
 
         @Override Stop step(long deadline, int maxBlocks, int maxProbes) {
+            ItemStack wand = findWand();
+            if (wand.isEmpty()) return Stop.WAND_UNAVAILABLE;
             ItemStackHandler tools = player.containerMenu instanceof WandMenu menu && menu.wand() == wand
                 ? menu.tools() : WandItem.tools(wand);
             ItemStack source = ItemStack.EMPTY;
             int successes = 0;
-            for (int examined = 0; examined < maxProbes && successes < maxBlocks && System.nanoTime() < deadline; examined++) {
-                Stop stop = exhausted(capacity, processed, durabilityBudget());
+            for (int probes = 0; probes < maxProbes && successes < maxBlocks && System.nanoTime() < deadline; probes++) {
+                if (!positions.hasNext()) return scanComplete();
+
+                BlockPos pos = positions.next();
+                if (pos == null) continue;
+                if (checked < Integer.MAX_VALUE) checked++;
+                if (!history.level.hasChunkAt(pos)) {
+                    skippedUnloaded = true;
+                    // A skipped run is unknown until its chunk is loaded. Count only the position inspected.
+                    if (invalid < Integer.MAX_VALUE) invalid++;
+                    Selection.skipUnloadedRun(positions, pos);
+                    continue;
+                }
+                BlockState before = history.level.getBlockState(pos);
+                if (settings.operation() == Operation.PLACE && !before.isAir()) {
+                    if (occupied < Integer.MAX_VALUE) occupied++;
+                    continue;
+                }
+                if (!available(player, pos)) {
+                    if (invalid < Integer.MAX_VALUE) invalid++;
+                    continue;
+                }
+                if (before.isAir() && empty < Integer.MAX_VALUE) empty++;
+
+                Stop stop = exhausted(capacity, processed, durabilityBudget(wand));
                 if (stop != null) return stop;
-                if (!positions.hasNext()) return skippedUnloaded ? Stop.UNLOADED : Stop.COMPLETE;
                 if (!history.creative && !material.isEmpty() && source.isEmpty()) {
                     source = Materials.source(player, material);
                     if (source.isEmpty()) return Stop.MATERIALS;
                 }
 
-                BlockPos pos = positions.next();
-                if (pos == null) continue;
-                if (!history.level.hasChunkAt(pos)) {
-                    skippedUnloaded = unloadedSinceProgress = true;
-                    Selection.skipUnloadedRun(positions, pos);
-                } else if (apply(pos, source, tools)) {
+                if (apply(wand, pos, before, source, tools)) {
                     successes++;
                     processed++;
-                    lastProgress = history.level.getGameTime();
-                    unloadedSinceProgress = false;
-                }
+                    stop = exhausted(capacity, processed, durabilityBudget(wand));
+                    if (stop != null) return stop;
+                } else if (invalid < Integer.MAX_VALUE) invalid++;
             }
-            Stop stop = exhausted(capacity, processed, durabilityBudget());
-            if (stop != null) return stop;
-            if (history.level.getGameTime() - lastProgress >= STALL_TICKS) {
-                return unloadedSinceProgress ? Stop.UNLOADED : Stop.STALLED;
-            }
-            return null;
+            return positions.hasNext() ? null : scanComplete();
         }
 
-        private int durabilityBudget() {
+        private Stop scanComplete() {
+            if (skippedUnloaded) return Stop.UNLOADED;
+            if (settings.operation() == Operation.PLACE && occupied > 0 && processed == 0 && empty == 0 && invalid == 0) {
+                return Stop.FULL;
+            }
+            return Stop.COMPLETE;
+        }
+
+        private int durabilityBudget(ItemStack wand) {
             return history.creative ? capacity : WandItem.remaining(wand);
         }
 
-        private boolean apply(BlockPos pos, ItemStack source, ItemStackHandler tools) {
-            if (!available(player, pos)) return false;
+        private boolean apply(ItemStack wand, BlockPos pos, BlockState before, ItemStack source, ItemStackHandler tools) {
             ServerLevel level = history.level;
-            BlockState before = level.getBlockState(pos);
             boolean place = settings.operation() != Operation.DESTROY;
             boolean destroy = settings.operation() != Operation.PLACE;
             if (destroy == before.isAir() || !Materials.supported(before)) return false;
@@ -415,6 +475,7 @@ final class WandServer {
         }
 
         @Override void finish(Stop stop) {
+            releaseWand();
             if (processed > 0) {
                 history.undoCursor = history.positions.size() - 1;
                 remember(player, history);
@@ -437,7 +498,7 @@ final class WandServer {
             target = cursor + 1;
         }
 
-        @Override Progress progress() { return new Progress(true, target - cursor - 1, target); }
+        @Override Progress progress() { return new Progress(true, target - cursor - 1, target, Scan.NONE); }
 
         @Override Stop step(long deadline, int maxBlocks, int maxProbes) {
             int work = 0;

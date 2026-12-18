@@ -16,7 +16,8 @@ final class WandMenu extends AbstractContainerMenu {
     static final int HOLLOW = 13, SOLID = 14, LESS = 15, MORE = 16, REPAIR = 17, UNDO = 18, CANCEL = 19;
     private static final int TOOL_COUNT = 9;
     private static final int HOTBAR_START = TOOL_COUNT;
-    private final int[] progressFields = new int[5];
+    private static final int BUSY = 1, UNDOING = 2, WAND_IN_USE = 4;
+    private final int[] progressFields = new int[15];
     private final ItemStackHandler tools;
     private final Inventory inventory;
     private final int held;
@@ -37,9 +38,9 @@ final class WandMenu extends AbstractContainerMenu {
         for (int i = 0; i < TOOL_COUNT; i++) {
             addSlot(new SlotItemHandler(tools, i, WandLayout.slotLeft(i) + 3, WandLayout.TOOL_Y + 3) {
                 @Override public boolean mayPlace(ItemStack stack) {
-                    return !busy() && WandItem.accepts(stack) && super.mayPlace(stack);
+                    return !wandInUse() && WandItem.accepts(stack) && super.mayPlace(stack);
                 }
-                @Override public boolean mayPickup(Player player) { return !busy() && super.mayPickup(player); }
+                @Override public boolean mayPickup(Player player) { return !wandInUse() && super.mayPickup(player); }
             });
         }
         for (int i = 0; i < Inventory.getSelectionSize(); i++) {
@@ -54,16 +55,22 @@ final class WandMenu extends AbstractContainerMenu {
             addDataSlot(new DataSlot() {
                 @Override public int get() {
                     if (!(inventory.player instanceof ServerPlayer player)) return progressFields[field];
-                    // The menu protocol carries signed shorts. Send each large count in two parts.
                     var status = WandServer.progress(player);
-                    return switch (field) {
-                        case 0 -> busy() ? (status.undo() ? 2 : 1) : 0;
-                        case 1 -> (short) status.processed();
-                        case 2 -> status.processed() >>> 16;
-                        case 3 -> (short) status.target();
-                        case 4 -> status.target() >>> 16;
+                    if (field == 0) {
+                        return (busy() ? BUSY : 0) | (status.undo() ? UNDOING : 0) | (wandInUse() ? WAND_IN_USE : 0);
+                    }
+                    // Inventory data packets carry signed shorts. Split each count into two fields.
+                    int value = switch ((field - 1) / 2) {
+                        case 0 -> status.processed();
+                        case 1 -> status.target();
+                        case 2 -> status.scan().checked();
+                        case 3 -> status.scan().occupied();
+                        case 4 -> status.scan().invalid();
+                        case 5 -> status.scan().empty();
+                        case 6 -> status.scan().pending();
                         default -> throw new IllegalStateException("Unknown progress field");
                     };
+                    return (field & 1) == 1 ? (short) value : (short) (value >> 16);
                 }
 
                 @Override public void set(int value) { progressFields[field] = value; }
@@ -75,14 +82,23 @@ final class WandMenu extends AbstractContainerMenu {
 
     WandServer.Progress progress() {
         if (inventory.player instanceof ServerPlayer player) return WandServer.progress(player);
-        return new WandServer.Progress(progressFields[0] == 2, (progressFields[1] & 0xFFFF) | (progressFields[2] << 16),
-            (progressFields[3] & 0xFFFF) | (progressFields[4] << 16));
+        return new WandServer.Progress((progressFields[0] & UNDOING) != 0, progressCount(1), progressCount(3),
+            new WandServer.Scan(progressCount(5), progressCount(7), progressCount(9), progressCount(11), progressCount(13)));
+    }
+
+    private int progressCount(int field) {
+        return (progressFields[field] & 0xFFFF) | (progressFields[field + 1] << 16);
     }
 
     ItemStack wand() { return server ? original : inventory.getItem(held); }
 
     boolean busy() {
-        return inventory.player instanceof ServerPlayer player ? WandServer.busy(player) : progressFields[0] != 0;
+        return inventory.player instanceof ServerPlayer player ? WandServer.busy(player) : (progressFields[0] & BUSY) != 0;
+    }
+
+    boolean wandInUse() {
+        return inventory.player instanceof ServerPlayer player ? WandServer.inUse(player, original)
+            : (progressFields[0] & WAND_IN_USE) != 0;
     }
 
     @Override public boolean stillValid(Player player) {
@@ -93,12 +109,12 @@ final class WandMenu extends AbstractContainerMenu {
 
     @Override public void clicked(int slot, int button, ClickType click, Player player) {
         if (!stillValid(player) || slot == HOTBAR_START + held || (click == ClickType.SWAP && button == held)) return;
-        if (busy() && (slot >= 0 && slot < TOOL_COUNT || click == ClickType.QUICK_MOVE || click == ClickType.PICKUP_ALL)) return;
+        if (wandInUse() && (slot >= 0 && slot < TOOL_COUNT || click == ClickType.QUICK_MOVE || click == ClickType.PICKUP_ALL)) return;
         super.clicked(slot, button, click, player);
     }
 
     @Override public ItemStack quickMoveStack(Player player, int index) {
-        if (index < 0 || index >= slots.size() || index == HOTBAR_START + held || busy()) return ItemStack.EMPTY;
+        if (index < 0 || index >= slots.size() || index == HOTBAR_START + held || wandInUse()) return ItemStack.EMPTY;
         Slot slot = slots.get(index);
         if (!slot.hasItem() || !slot.mayPickup(player)) return ItemStack.EMPTY;
         ItemStack stack = slot.getItem();
@@ -118,10 +134,15 @@ final class WandMenu extends AbstractContainerMenu {
             WandServer.cancel(serverPlayer);
             return true;
         }
-        if (busy()) return false;
         switch (id) {
-            case REPAIR -> Experience.repair(player);
-            case UNDO -> WandServer.undo(serverPlayer);
+            case REPAIR -> {
+                if (wandInUse()) return false;
+                Experience.repair(player);
+            }
+            case UNDO -> {
+                if (busy()) return false;
+                WandServer.undo(serverPlayer);
+            }
             default -> changeSetting(id);
         }
         return true;

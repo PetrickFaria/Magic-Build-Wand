@@ -10,6 +10,7 @@ import net.minecraftforge.client.event.RegisterGuiOverlaysEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.client.gui.overlay.VanillaGuiOverlay;
+import net.minecraftforge.client.settings.IKeyConflictContext;
 import net.minecraftforge.client.settings.KeyConflictContext;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -19,7 +20,14 @@ import org.lwjgl.glfw.GLFW;
 
 @Mod.EventBusSubscriber(modid = BuildWand.ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
 final class WandClient {
-    private static final KeyMapping MENU_KEY = new KeyMapping("buildwand.open", KeyConflictContext.IN_GAME,
+    private static final IKeyConflictContext HOLDING_WAND = new IKeyConflictContext() {
+        @Override public boolean isActive() { return Events.holdingWand(); }
+
+        @Override public boolean conflicts(IKeyConflictContext other) {
+            return other == this || KeyConflictContext.IN_GAME.conflicts(other);
+        }
+    };
+    private static final KeyMapping MENU_KEY = new KeyMapping("buildwand.open", HOLDING_WAND,
         InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_1, "buildwand.controls");
 
     @SubscribeEvent public static void keys(RegisterKeyMappingsEvent event) {
