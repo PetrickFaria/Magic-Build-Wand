@@ -7,6 +7,9 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -41,8 +44,20 @@ public final class WandGameTests {
         return new ItemStack(BuildWand.WANDS.get(tier).get());
     }
 
-    private static ServerPlayer player(GameTestHelper test) {
-        var player = new FakePlayer(test.getLevel(), new GameProfile(UUID.randomUUID(), "WandGameTest"));
+    private static final class TestPlayer extends FakePlayer {
+        String lastMessage = "";
+
+        TestPlayer(ServerLevel level) {
+            super(level, new GameProfile(UUID.randomUUID(), "WandGameTest"));
+        }
+
+        @Override public void displayClientMessage(Component text, boolean overlay) {
+            if (text.getContents() instanceof TranslatableContents contents) lastMessage = contents.getKey();
+        }
+    }
+
+    private static TestPlayer player(GameTestHelper test) {
+        var player = new TestPlayer(test.getLevel());
         BlockPos pos = test.absolutePos(BASE.offset(-2, 1, -1));
         player.setPos(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
         player.setGameMode(GameType.SURVIVAL);
@@ -51,7 +66,10 @@ public final class WandGameTests {
     }
 
     private static void click(GameTestHelper test, ServerPlayer player, BlockPos relative, Direction face) {
-        BlockPos pos = test.absolutePos(relative);
+        clickAbsolute(player, test.absolutePos(relative), face);
+    }
+
+    private static void clickAbsolute(ServerPlayer player, BlockPos pos, Direction face) {
         Vec3 hit = Vec3.atCenterOf(pos).add(Vec3.atLowerCornerOf(face.getNormal()).scale(0.5));
         WandServer.activate(player, new BlockHitResult(hit, face, pos, false));
     }
@@ -100,7 +118,11 @@ public final class WandGameTests {
         test.setBlock(BASE.east(), Blocks.STONE);
         test.setBlock(BASE.east(2), Blocks.STONE);
         player.getInventory().offhand.set(0, new ItemStack(Items.TORCH));
-        player.getInventory().setItem(1, new ItemStack(Items.TORCH));
+        player.getInventory().setItem(35, new ItemStack(Items.TORCH));
+        WandMenu menu = new WandMenu(1, player.getInventory(), 0, true);
+        require(menu.slots.size() == 18, "only nine tool and nine hotbar slots");
+        require(menu.slots.stream().noneMatch(slot -> slot.container == player.getInventory()
+            && slot.getContainerSlot() >= 9), "backpack slots are absent from the menu");
         click(test, player, BASE, Direction.UP);
         test.runAtTickTime(8, () -> {
             test.assertBlockPresent(Blocks.TORCH, TARGET);
@@ -108,6 +130,8 @@ public final class WandGameTests {
             test.assertBlockPresent(Blocks.AIR, TARGET.east(2));
             require(Materials.count(player, new ItemStack(Items.TORCH)) == 0, "consumed offhand and inventory");
             require(WandItem.wear(player.getMainHandItem()) == 2, "partial placement wear");
+            require(player.lastMessage.equals("buildwand.stop_materials") && !WandServer.busy(player),
+                "materials stop releases the job and reports the cause");
             WandServer.undo(player);
         });
         test.runAtTickTime(16, () -> {
@@ -184,12 +208,18 @@ public final class WandGameTests {
         tools.setStackInSlot(0, worn);
         tools.setStackInSlot(1, new ItemStack(Items.IRON_PICKAXE));
         click(test, player, BASE, Direction.UP);
+        WandMenu activeMenu = new WandMenu(1, player.getInventory(), 0, true);
+        player.containerMenu = activeMenu;
+        require(!activeMenu.slots.get(0).mayPickup(player), "stored tools are locked while the job uses them");
         test.runAtTickTime(10, () -> {
             test.assertBlockPresent(Blocks.AIR, BASE);
             test.assertBlockPresent(Blocks.AIR, BASE.east());
             var stored = WandItem.tools(player.getMainHandItem());
             require(stored.getStackInSlot(0).isEmpty(), "worn pickaxe broke");
             require(stored.getStackInSlot(1).getDamageValue() == 1, "continued with second pickaxe");
+            require(activeMenu.tools().getStackInSlot(0).isEmpty()
+                && activeMenu.tools().getStackInSlot(1).getDamageValue() == 1,
+                "an open menu sees the actual tools after the job uses them");
             require(Materials.count(player, new ItemStack(Items.DIAMOND)) == 2, "collected two diamonds");
             require(Experience.available(player) > 0, "collected ore XP");
             WandServer.undo(player);
@@ -225,6 +255,33 @@ public final class WandGameTests {
         });
     }
 
+    @GameTest(template = "empty", batch = "protection")
+    public static void eventExceptionReleasesPendingWork(GameTestHelper test) {
+        var player = player(test);
+        settings(player, Operation.PLACE, ShapeMode.DIRECTION);
+        test.setBlock(BASE, Blocks.STONE);
+        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS, 2));
+        Consumer<BlockEvent.EntityPlaceEvent> throwingListener = event -> {
+            if (event.getEntity() == player) throw new IllegalStateException("Regression test placement exception");
+        };
+        MinecraftForge.EVENT_BUS.addListener(throwingListener);
+        click(test, player, BASE, Direction.UP);
+        test.runAtTickTime(12, () -> {
+            MinecraftForge.EVENT_BUS.unregister(throwingListener);
+            require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.stop_failed"),
+                "placement exception reported and removed the active job");
+            test.assertBlockPresent(Blocks.AIR, TARGET);
+            require(player.getOffhandItem().getCount() == 2 && WandItem.wear(player.getMainHandItem()) == 0,
+                "rollback preserved materials and durability");
+            click(test, player, BASE, Direction.UP);
+        });
+        test.runAtTickTime(24, () -> {
+            test.assertBlockPresent(Blocks.GLASS, TARGET);
+            require(!WandServer.busy(player), "another job can finish after an exception");
+            test.succeed();
+        });
+    }
+
     @GameTest(template = "empty", timeoutTicks = 220, batch = "load")
     public static void largeFillRunsAcrossTicks(GameTestHelper test) {
         var player = player(test);
@@ -252,9 +309,126 @@ public final class WandGameTests {
         });
     }
 
+    @GameTest(template = "empty", batch = "queue")
+    public static void durabilityLimitAndRestart(GameTestHelper test) {
+        var player = player(test);
+        ItemStack stack = player.getMainHandItem();
+        WandItem.wear(stack, ((WandItem) stack.getItem()).durability - 1);
+        new WandSettings(Operation.PLACE, ShapeMode.DIRECTION, 1, false, 5).write(stack);
+        test.setBlock(BASE, Blocks.STONE);
+        player.getInventory().setItem(35, new ItemStack(Items.STONE, 5));
+        click(test, player, BASE, Direction.UP);
+        test.runAtTickTime(12, () -> {
+            require(!WandServer.busy(player), "durability limit released the queue");
+            require(player.lastMessage.equals("buildwand.stop_durability"), "report durability exhaustion");
+            require(player.getInventory().getItem(35).getCount() == 4, "only consumed one hidden item");
+            test.assertBlockPresent(Blocks.STONE, TARGET);
+            test.assertBlockPresent(Blocks.AIR, TARGET.above());
+            WandItem.wear(stack, 0);
+            click(test, player, TARGET, Direction.UP);
+            require(WandServer.busy(player), "new operation after interruption");
+        });
+        test.runAtTickTime(24, () -> {
+            require(!WandServer.busy(player), "second operation completed");
+            test.assertBlockPresent(Blocks.STONE, TARGET.above());
+            test.succeed();
+        });
+    }
+
+    @GameTest(template = "empty", batch = "queue")
+    public static void earlyCapacityAndCompatibleSettings(GameTestHelper test) {
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        var settings = new WandSettings(Operation.PLACE, ShapeMode.CUBE, 1, false, 1);
+        settings.write(player.getMainHandItem());
+        ItemStack saved = ItemStack.of(player.getMainHandItem().save(new CompoundTag()));
+        player.getInventory().setItem(0, saved);
+        require(WandSettings.read(saved).equals(settings), "saved wand settings remain compatible");
+        test.setBlock(BASE, Blocks.STONE);
+        test.setBlock(BASE.east(2), Blocks.STONE);
+        click(test, player, BASE, Direction.UP);
+        click(test, player, BASE.east(2), Direction.UP);
+        test.runAtTickTime(20, () -> {
+            require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.stop_capacity"),
+                "completion at 25 releases the creative job and reports the cap");
+            int count = 0;
+            for (BlockPos pos : BlockPos.betweenClosed(BASE.offset(-2, -2, -2), BASE.offset(2, 2, 2))) {
+                if (test.getBlockState(pos).is(Blocks.STONE)) count++;
+            }
+            require(count == 27, "25 new blocks in a larger cube, and both selected vertices preserved");
+            test.succeed();
+        });
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 600, batch = "sphere")
+    public static void radius125SphereCancelAndUndo(GameTestHelper test) {
+        var player = player(test);
+        var level = test.getLevel();
+        player.setGameMode(GameType.CREATIVE);
+        player.getInventory().setItem(0, wand("netherite"));
+        settings(player, Operation.PLACE, ShapeMode.SPHERE);
+        BlockPos center = new BlockPos(0, 0, 100);
+        BlockPos edge = new BlockPos(125, 0, 100);
+        for (BlockPos vertex : new BlockPos[]{center, edge}) {
+            level.setChunkForced(vertex.getX() >> 4, vertex.getZ() >> 4, true);
+            level.setBlockAndUpdate(vertex, Blocks.GLASS.defaultBlockState());
+            player.setPos(vertex.getX() + 0.5, vertex.getY() + 2, vertex.getZ() + 0.5);
+            clickAbsolute(player, vertex, Direction.UP);
+        }
+        // The sphere can start on either side of the chunk boundary. Track a placement
+        // confirmed by Forge instead of assuming one particular neighbor is editable.
+        var firstPlacement = new java.util.concurrent.atomic.AtomicReference<BlockPos>();
+        Consumer<BlockEvent.EntityPlaceEvent> record = event -> {
+            if (event.getEntity() == player) firstPlacement.compareAndSet(null, event.getPos().immutable());
+        };
+        MinecraftForge.EVENT_BUS.addListener(record);
+        var selection = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, false, 1);
+        require(Selection.radius(selection, edge.subtract(center)) == 125, "exact sphere radius");
+        var hit = new BlockHitResult(Vec3.atCenterOf(edge), Direction.UP, edge, false);
+        java.util.Iterator<BlockPos> all = Selection.positions(level, selection, center, hit, Direction.NORTH);
+        int count = 0;
+        while (count <= 1_000_000 && all.hasNext()) {
+            if (all.next() != null) count++;
+        }
+        require(count == 1_000_001, "sphere contains more than the netherite allowance");
+        require(WandServer.exhausted(1_000_000, count - 2, 1_000_000) == null
+            && WandServer.exhausted(1_000_000, count - 1, 1_000_000) == WandServer.Stop.CAPACITY,
+            "same processing limit permits the millionth block and stops afterwards");
+
+        WandMenu menu = new WandMenu(2, player.getInventory(), 0, true);
+        player.containerMenu = menu;
+        require(menu.stillValid(player) && menu.slots.size() == 18, "valid menu with an active build");
+        require(menu.progress().target() == 1_000_000, "menu target is not truncated to 16 bits");
+        test.startSequence()
+            .thenWaitUntil(() -> {
+                require(menu.busy() && menu.progress().processed() > 0, "active sphere progress: " + player.lastMessage);
+                require(firstPlacement.get() != null && level.getBlockState(firstPlacement.get()).is(Blocks.GLASS),
+                    "placed a block from the radius-125 sphere");
+            })
+            .thenExecute(() -> {
+                MinecraftForge.EVENT_BUS.unregister(record);
+                require(menu.clickMenuButton(player, WandMenu.CANCEL), "menu cancel accepted");
+                require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.cancelled"), "cancel releases immediately");
+                require(level.getBlockState(firstPlacement.get()).is(Blocks.GLASS), "cancel preserved work");
+                require(menu.clickMenuButton(player, WandMenu.UNDO), "partially built sphere can be undone");
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "undo completed"))
+            .thenExecute(() -> {
+                require(level.getBlockState(firstPlacement.get()).isAir(), "undo reverted the partial sphere");
+                require(level.getBlockState(center).is(Blocks.GLASS), "sphere anchor preserved");
+                require(menu.stillValid(player), "menu remains available after the operation");
+                for (BlockPos vertex : new BlockPos[]{center, edge}) {
+                    level.setChunkForced(vertex.getX() >> 4, vertex.getZ() >> 4, false);
+                }
+            })
+            .thenSucceed();
+    }
+
     @GameTest(template = "empty")
     public static void geometryAndNineDirections(GameTestHelper test) {
         BlockPos origin = test.absolutePos(BASE);
+        require(WandLayout.FORMAT_ORDER.equals(java.util.List.of(ShapeMode.FILL, ShapeMode.AREA, ShapeMode.DIRECTION,
+            ShapeMode.CIRCLE, ShapeMode.SPHERE, ShapeMode.SQUARE, ShapeMode.CUBE)), "visual format order");
         for (ShapeMode mode : new ShapeMode[]{ShapeMode.CIRCLE, ShapeMode.SQUARE, ShapeMode.SPHERE, ShapeMode.CUBE}) {
             for (boolean hollow : new boolean[]{false, true}) {
                 for (int planes : new int[]{1, 2, 4, 7}) {

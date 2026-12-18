@@ -14,8 +14,6 @@ import java.util.Iterator;
 import java.util.List;
 
 final class Selection {
-    static final int MAX_PROBES = 8_000_000;
-
     private Selection() {}
 
     static Iterator<BlockPos> positions(Level level, WandSettings settings, BlockPos anchor,
@@ -25,12 +23,24 @@ final class Selection {
         return switch (settings.mode()) {
             case AREA -> new Surface(level, end, hit.getDirection(), place);
             case DIRECTION -> line(hit, facing, place, settings.length()).iterator();
-            case FILL -> new Volume(anchor, Box.between(BlockPos.ZERO, end.subtract(anchor)), settings, 0);
+            case FILL -> new Volume(anchor, Box.between(BlockPos.ZERO, end.subtract(anchor)).clipHeight(level, anchor), settings, 0);
             default -> {
                 int radius = radius(settings, end.subtract(anchor));
-                yield new Volume(anchor, new Box(-radius, -radius, -radius, radius, radius, radius), settings, radius);
+                yield new Volume(anchor, new Box(-radius, -radius, -radius, radius, radius, radius).clipHeight(level, anchor), settings, radius);
             }
         };
+    }
+
+    static int targetUpperBound(Iterator<BlockPos> positions, WandSettings settings, int limit) {
+        return switch (settings.mode()) {
+            case DIRECTION -> Math.min(limit, settings.length());
+            case AREA -> limit;
+            default -> ((Volume) positions).upperBound(limit);
+        };
+    }
+
+    static void skipUnloadedRun(Iterator<BlockPos> positions, BlockPos pos) {
+        if (positions instanceof Volume volume) volume.skipUnloadedRun(pos);
     }
 
     static List<BlockPos> line(BlockHitResult hit, Direction facing, boolean place, int length) {
@@ -140,6 +150,15 @@ final class Selection {
     }
 
     private record Box(int x0, int y0, int z0, int x1, int y1, int z1) {
+        Box clipHeight(Level level, BlockPos origin) {
+            return new Box(x0, Math.max(y0, level.getMinBuildHeight() - origin.getY()), z0,
+                x1, Math.min(y1, level.getMaxBuildHeight() - 1 - origin.getY()), z1);
+        }
+
+        long size() {
+            return (long) (x1 - x0 + 1) * Math.max(0, y1 - y0 + 1) * (z1 - z0 + 1);
+        }
+
         static Box between(BlockPos a, BlockPos b) {
             return new Box(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()),
                 Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()), Math.max(a.getZ(), b.getZ()));
@@ -157,19 +176,42 @@ final class Selection {
         private int shell;
         private Box slice;
         private int x, y, z;
+        private boolean canSkipRun;
 
         Volume(BlockPos origin, Box limits, WandSettings settings, int radius) {
             this.origin = origin;
             this.limits = limits;
             this.settings = settings;
             this.radius = radius;
-            this.end = Math.max(Math.max(-limits.x0, limits.x1),
+            this.end = limits.size() == 0 ? -1 : Math.max(Math.max(-limits.x0, limits.x1),
                 Math.max(Math.max(-limits.y0, limits.y1), Math.max(-limits.z0, limits.z1)));
             if (settings.hollow() && (settings.mode() == ShapeMode.CUBE || settings.mode() == ShapeMode.SQUARE)) {
                 shell = radius;
             } else if (settings.hollow() && radius > 0) {
                 shell = (int) ((radius - 1) / Math.sqrt(settings.mode() == ShapeMode.SPHERE ? 3 : 2));
             }
+        }
+
+        int upperBound(int limit) {
+            if (limits.size() == 0) return 0;
+            if (settings.mode() == ShapeMode.FILL) return (int) Math.min(limit, limits.size());
+            // Count small selections exactly. Scanning large shapes must stay in the tick budget.
+            if (radius <= 16) {
+                int count = 0;
+                for (int y = limits.y0; y <= limits.y1; y++) {
+                    for (int z = limits.z0; z <= limits.z1; z++) {
+                        for (int x = limits.x0; x <= limits.x1; x++) {
+                            if (includes(settings, radius, x, y, z) && ++count >= limit) return limit;
+                        }
+                    }
+                }
+                return count;
+            }
+            if (settings.mode().planar()) {
+                long width = 2L * radius + 1;
+                return (int) Math.min(limit, width * width * Integer.bitCount(settings.planes()));
+            }
+            return (int) Math.min(limit, limits.size());
         }
 
         private void offer(Box box) {
@@ -244,14 +286,26 @@ final class Selection {
         @Override public BlockPos next() {
             if (!hasNext()) throw new java.util.NoSuchElementException();
             BlockPos pos = includes(settings, radius, x, y, z) ? origin.offset(x, y, z) : null;
-            if (++x > slice.x1) {
-                x = slice.x0;
-                if (++z > slice.z1) {
-                    z = slice.z0;
-                    if (++y > slice.y1) slice = null;
-                }
-            }
+            canSkipRun = x < slice.x1;
+            advanceX();
             return pos;
+        }
+
+        void skipUnloadedRun(BlockPos last) {
+            if (!canSkipRun || slice == null) return;
+            // A run shares Y and Z. Negative coordinates use the same 16-block chunk boundaries.
+            int chunkEnd = last.getX() | 15;
+            x = Math.min(slice.x1, chunkEnd - origin.getX());
+            advanceX();
+            canSkipRun = false;
+        }
+
+        private void advanceX() {
+            if (++x <= slice.x1) return;
+            x = slice.x0;
+            if (++z <= slice.z1) return;
+            z = slice.z0;
+            if (++y > slice.y1) slice = null;
         }
     }
 }

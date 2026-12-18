@@ -7,82 +7,81 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 
+import java.text.NumberFormat;
 import java.util.Locale;
 
+import static io.github.petrickfaria.buildwand.WandLayout.*;
+
 final class WandScreen extends AbstractContainerScreen<WandMenu> {
-    private final Button[] buttons = new Button[19];
+    private static final int PANEL = 0xFFC4C4C4, BORDER = 0xFF5E5E5E, DIVIDER = 0xFF999999;
+    private static final int BUTTON = 0xFFA6A6A6, SELECTED = 0xFFABC69B, TEXT = 0xFF252525;
+    private static final int BAR = 0xFF69A950;
+    private final OptionButton[] buttons = new OptionButton[WandMenu.CANCEL + 1];
+    private NumberFormat numbers;
 
     WandScreen(WandMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
-        imageWidth = 238;
-        imageHeight = 239;
-        titleLabelX = 10;
-        titleLabelY = 9;
-        inventoryLabelX = 10;
-        inventoryLabelY = 150;
+        imageWidth = WIDTH;
+        imageHeight = HEIGHT;
     }
 
     @Override protected void init() {
         super.init();
+        String language = minecraft.getLanguageManager().getSelected().getCode();
+        numbers = NumberFormat.getIntegerInstance(Locale.forLanguageTag(language.replace('_', '-')));
         for (Operation op : Operation.values()) {
-            add(op.ordinal(), 8, 44 + 18 * op.ordinal(), 65, label(op));
+            add(op.ordinal(), LEFT, row(op.ordinal()), COLUMN_WIDTH, label(op));
         }
-        for (ShapeMode mode : ShapeMode.values()) {
-            int i = mode.ordinal();
-            add(3 + i, 76 + (i % 2) * 51, 44 + 18 * (i / 2), 50, label(mode));
+        for (int i = 0; i < FORMAT_ORDER.size(); i++) {
+            ShapeMode mode = FORMAT_ORDER.get(i);
+            add(3 + mode.ordinal(), CENTER, row(i), COLUMN_WIDTH, label(mode));
         }
-        add(10, 186, 44, 20, Component.literal("XZ"));
-        add(11, 208, 44, 20, Component.literal("XY"));
-        add(12, 186, 62, 20, Component.literal("YZ"));
-        add(WandMenu.HOLLOW, 179, 80, 55, BuildWand.tr("hollow"));
-        add(WandMenu.SOLID, 179, 98, 55, BuildWand.tr("solid"));
-        add(WandMenu.LESS, 186, 44, 20, Component.literal("−"));
-        add(WandMenu.MORE, 208, 44, 20, Component.literal("+"));
-        add(WandMenu.REPAIR, 10, 129, 135, BuildWand.tr("repair", 0));
-        add(WandMenu.UNDO, 153, 129, 75, BuildWand.tr("undo"));
+        add(10, RIGHT, row(0), COLUMN_WIDTH, Component.literal("XZ"));
+        add(11, RIGHT, row(1), COLUMN_WIDTH, Component.literal("XY"));
+        add(12, RIGHT, row(2), COLUMN_WIDTH, Component.literal("YZ"));
+        add(WandMenu.HOLLOW, RIGHT, row(3) + 4, COLUMN_WIDTH, BuildWand.tr("hollow"));
+        add(WandMenu.SOLID, RIGHT, row(4) + 4, COLUMN_WIDTH, BuildWand.tr("solid"));
+        add(WandMenu.LESS, RIGHT, row(4) + 4, 16, Component.literal("-"));
+        add(WandMenu.MORE, RIGHT + COLUMN_WIDTH - 16, row(4) + 4, 16, Component.literal("+"));
+        add(WandMenu.REPAIR, LEFT, 182, 132, BuildWand.tr("repair", 0));
+        add(WandMenu.UNDO, 139, 182, 69, BuildWand.tr("undo"));
+        add(WandMenu.CANCEL, LEFT, row(6), COLUMN_WIDTH, BuildWand.tr("cancel_short"));
     }
+
+    private int row(int index) { return TOP_ROW + ROW_STEP * index; }
 
     private Component label(Enum<?> value) {
         return BuildWand.tr(value.name().toLowerCase(Locale.ROOT));
     }
 
     private void add(int id, int x, int y, int width, Component label) {
-        Button.OnTooltip tooltip = id == WandMenu.REPAIR ? (button, pose, mx, my) ->
-            renderTooltip(pose, BuildWand.tr("repair_tip"), mx, my) : Button.NO_TOOLTIP;
-        buttons[id] = addRenderableWidget(new Button(leftPos + x, topPos + y, width, 17, label,
-            button -> {
-                if (minecraft.gameMode != null) minecraft.gameMode.handleInventoryButtonClick(menu.containerId, id);
-            }, tooltip));
+        buttons[id] = addRenderableWidget(new OptionButton(id, leftPos + x, topPos + y, width, label));
     }
 
     private void updateButtons(ItemStack stack, WandSettings settings) {
-        for (Operation op : Operation.values()) {
-            buttons[op.ordinal()].setMessage(selected(label(op), settings.operation() == op));
-        }
-        for (ShapeMode mode : ShapeMode.values()) {
-            buttons[mode.ordinal() + 3].setMessage(selected(label(mode), settings.mode() == mode));
-        }
-        String[] planes = {"XZ", "XY", "YZ"};
-        for (int i = 0; i < planes.length; i++) {
-            buttons[10 + i].visible = settings.mode().planar();
-            buttons[10 + i].setMessage(selected(Component.literal(planes[i]), (settings.planes() & (1 << i)) != 0));
+        boolean busy = menu.busy();
+        for (Operation op : Operation.values()) buttons[op.ordinal()].selected = settings.operation() == op;
+        for (ShapeMode mode : FORMAT_ORDER) buttons[mode.ordinal() + 3].selected = settings.mode() == mode;
+        for (int i = 0; i < 3; i++) {
+            OptionButton plane = buttons[10 + i];
+            plane.visible = settings.mode().planar();
+            plane.selected = (settings.planes() & (1 << i)) != 0;
         }
         buttons[WandMenu.HOLLOW].visible = settings.mode().geometric();
-        buttons[WandMenu.HOLLOW].setMessage(selected(BuildWand.tr("hollow"), settings.hollow()));
+        buttons[WandMenu.HOLLOW].selected = settings.hollow();
         buttons[WandMenu.SOLID].visible = settings.mode().geometric();
-        buttons[WandMenu.SOLID].setMessage(selected(BuildWand.tr("solid"), !settings.hollow()));
-        buttons[WandMenu.LESS].visible = settings.mode() == ShapeMode.DIRECTION;
-        buttons[WandMenu.MORE].visible = settings.mode() == ShapeMode.DIRECTION;
-        buttons[WandMenu.LESS].active = settings.length() > 1;
-        buttons[WandMenu.MORE].active = settings.length() < 25;
+        buttons[WandMenu.SOLID].selected = !settings.hollow();
+        buttons[WandMenu.LESS].visible = buttons[WandMenu.MORE].visible = settings.mode() == ShapeMode.DIRECTION;
+        for (int id = 0; id < WandMenu.CANCEL; id++) buttons[id].active = !busy;
+        buttons[WandMenu.LESS].active &= settings.length() > 1;
+        buttons[WandMenu.MORE].active &= settings.length() < 25;
         int repairCost = stack.getItem() instanceof WandItem ? (WandItem.wear(stack) + 9) / 10 : 0;
-        buttons[WandMenu.REPAIR].setMessage(BuildWand.tr("repair", repairCost));
-        buttons[WandMenu.REPAIR].active = repairCost > 0;
+        buttons[WandMenu.REPAIR].setMessage(BuildWand.tr("repair", numbers.format(repairCost)));
+        buttons[WandMenu.REPAIR].active &= repairCost > 0;
+        buttons[WandMenu.CANCEL].visible = busy;
     }
 
-    private Component selected(Component label, boolean on) {
-        return on ? label.copy().withStyle(net.minecraft.ChatFormatting.YELLOW) : label;
-    }
+    @Override public boolean isPauseScreen() { return false; }
 
     @Override public void render(PoseStack pose, int mouseX, int mouseY, float partialTick) {
         ItemStack stack = menu.wand();
@@ -93,37 +92,127 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     }
 
     @Override protected void renderBg(PoseStack pose, float partialTick, int mouseX, int mouseY) {
-        panel(pose, leftPos, topPos, imageWidth, imageHeight, 0xFFC6C6C6, 0xFFFFFFFF, 0xFF555555);
-        for (var slot : menu.slots) {
-            panel(pose, leftPos + slot.x - 1, topPos + slot.y - 1, 18, 18, 0xFF8B8B8B, 0xFF555555, 0xFFFFFFFF);
+        box(pose, leftPos, topPos, WIDTH, HEIGHT, PANEL);
+        for (int i = 0; i < 9; i++) {
+            slot(pose, i, TOOL_Y);
+            slot(pose, i, HOTBAR_Y);
         }
+        divider(pose, LEFT, WIDTH - LEFT, 51);
+        divider(pose, LEFT, WIDTH - LEFT, 158);
+        divider(pose, LEFT, WIDTH - LEFT, 199);
+        if (WandSettings.read(menu.wand()).mode().planar()) divider(pose, RIGHT, RIGHT + COLUMN_WIDTH, 106);
         ItemStack stack = menu.wand();
         if (!(stack.getItem() instanceof WandItem tier)) return;
-        int x = leftPos + 10, y = topPos + 125;
-        fill(pose, x, y, x + 218, y + 3, 0xFF333333);
-        int colored = 218 * WandItem.remaining(stack) / tier.durability;
-        if (colored > 0) fill(pose, x, y, x + colored, y + 3, 0xFF000000 | tier.getBarColor(stack));
+        int x = leftPos + LEFT, y = topPos + 177;
+        int width = WIDTH - 2 * LEFT;
+        box(pose, x, y, width, 4, 0xFF424242);
+        int colored = (int) ((long) (width - 2) * WandItem.remaining(stack) / tier.durability);
+        if (colored > 0) fill(pose, x + 1, y + 1, x + 1 + colored, y + 3, BAR);
     }
 
     @Override protected void renderLabels(PoseStack pose, int mouseX, int mouseY) {
-        super.renderLabels(pose, mouseX, mouseY);
+        drawCentered(pose, title, WIDTH / 2, 5, WIDTH - 12);
+        drawCentered(pose, BuildWand.tr("tools_label"), WIDTH / 2, 15, WIDTH - 12);
+        drawCentered(pose, BuildWand.tr("operation_label"), LEFT + COLUMN_WIDTH / 2, 58, COLUMN_WIDTH);
+        drawCentered(pose, BuildWand.tr("format_label"), CENTER + COLUMN_WIDTH / 2, 58, COLUMN_WIDTH);
+        drawCentered(pose, BuildWand.tr("planes_label"), RIGHT + COLUMN_WIDTH / 2, 58, COLUMN_WIDTH);
+        drawCentered(pose, BuildWand.tr("hotbar_label"), WIDTH / 2, 204, WIDTH - 12);
+
         ItemStack stack = menu.wand();
         if (!(stack.getItem() instanceof WandItem tier)) return;
-        font.draw(pose, BuildWand.tr("capacity", tier.capacity), 10, 116, 0x404040);
-        Component durability = BuildWand.tr("durability", WandItem.remaining(stack), tier.durability);
-        font.draw(pose, durability, 228 - font.width(durability), 116, 0x404040);
+        Component capacity = BuildWand.tr("capacity", numbers.format(tier.capacity));
+        Component durability = BuildWand.tr("menu_durability", numbers.format(WandItem.remaining(stack)),
+            numbers.format(tier.durability));
+        if (font.width(capacity) + font.width(durability) + 6 <= WIDTH - 2 * LEFT) {
+            font.draw(pose, capacity, LEFT, 164, TEXT);
+            drawRight(pose, durability, 164);
+        } else {
+            font.draw(pose, capacity, LEFT, 159, TEXT);
+            drawRight(pose, BuildWand.tr("durability_label"), 159);
+            drawRight(pose, Component.literal(numbers.format(WandItem.remaining(stack))
+                + "/" + numbers.format(tier.durability)), 168);
+        }
+
         WandSettings settings = WandSettings.read(stack);
         if (settings.mode() == ShapeMode.DIRECTION) {
-            String length = Integer.toString(settings.length());
-            font.draw(pose, length, 207 - font.width(length) / 2F, 67, 0x404040);
+            drawCentered(pose, BuildWand.tr("direction_count"), RIGHT + COLUMN_WIDTH / 2, row(3) + 4, COLUMN_WIDTH);
+            drawCentered(pose, Component.literal(Integer.toString(settings.length())),
+                RIGHT + COLUMN_WIDTH / 2, row(4) + 6, COLUMN_WIDTH - 34);
+        }
+        if (menu.busy()) drawProgress(pose);
+    }
+
+    private void drawProgress(PoseStack pose) {
+        WandServer.Progress status = menu.progress();
+        int center = LEFT + COLUMN_WIDTH / 2;
+        drawCentered(pose, Component.literal(status.percentage() + "%"), center, 109, COLUMN_WIDTH);
+        drawCentered(pose, Component.literal(numbers.format(status.processed())), center, 121, COLUMN_WIDTH);
+        drawCentered(pose, Component.literal("/ " + numbers.format(status.target())), center, 132, COLUMN_WIDTH);
+    }
+
+    private void drawRight(PoseStack pose, Component text, int y) {
+        font.draw(pose, text, WIDTH - LEFT - font.width(text), y, TEXT);
+    }
+
+    private void drawCentered(PoseStack pose, Component text, int center, int y, int maxWidth) {
+        var line = font.substrByWidth(text, maxWidth);
+        font.draw(pose, line.getString(), center - font.width(line) / 2, y, TEXT);
+    }
+
+    private void slot(PoseStack pose, int index, int y) {
+        int x = leftPos + slotLeft(index);
+        y += topPos;
+        box(pose, x, y, SLOT_SIZE, SLOT_SIZE, 0xFF8B8B8B);
+        fill(pose, x + 1, y + SLOT_SIZE - 2, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, 0xFFA2A2A2);
+        fill(pose, x + SLOT_SIZE - 2, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 2, 0xFFA2A2A2);
+    }
+
+    private void divider(PoseStack pose, int start, int end, int y) {
+        fill(pose, leftPos + start, topPos + y, leftPos + end, topPos + y + 1, DIVIDER);
+    }
+
+    private void box(PoseStack pose, int x, int y, int width, int height, int color) {
+        fill(pose, x, y, x + width, y + height, BORDER);
+        fill(pose, x + 1, y + 1, x + width - 1, y + height - 1, color);
+    }
+
+    private final class OptionButton extends Button {
+        private final boolean plane;
+        private boolean selected;
+
+        OptionButton(int id, int x, int y, int width, Component label) {
+            super(x, y, width, BUTTON_HEIGHT, label, button -> {
+                if (minecraft.gameMode != null) minecraft.gameMode.handleInventoryButtonClick(menu.containerId, id);
+            }, tooltip(id));
+            plane = id >= 10 && id <= 12;
+        }
+
+        @Override public void renderButton(PoseStack pose, int mouseX, int mouseY, float partialTick) {
+            boolean hover = active && isHoveredOrFocused();
+            int fillColor = selected ? (hover ? 0xFFBAD3AB : SELECTED) : (hover ? 0xFFB6B6B6 : BUTTON);
+            box(pose, x, y, width, height, fillColor);
+            int extra = plane ? 9 : 0;
+            int textWidth = font.width(getMessage());
+            int start = x + (width - textWidth - extra) / 2;
+            if (plane) {
+                int squareY = y + 3;
+                box(pose, start, squareY, 6, 6, selected ? 0xFF2885C7 : BUTTON);
+                if (selected) {
+                    fill(pose, start + 1, squareY + 3, start + 3, squareY + 4, 0xFFFFFFFF);
+                    fill(pose, start + 3, squareY + 2, start + 5, squareY + 3, 0xFFFFFFFF);
+                }
+            }
+            font.draw(pose, getMessage(), start + extra, y + 2, active || selected ? TEXT : 0xFF555555);
+            if (isHoveredOrFocused()) renderToolTip(pose, mouseX, mouseY);
         }
     }
 
-    private void panel(PoseStack pose, int x, int y, int w, int h, int base, int light, int shade) {
-        fill(pose, x, y, x + w, y + h, base);
-        fill(pose, x, y, x + w - 1, y + 1, light);
-        fill(pose, x, y, x + 1, y + h - 1, light);
-        fill(pose, x + 1, y + h - 1, x + w, y + h, shade);
-        fill(pose, x + w - 1, y + 1, x + w, y + h, shade);
+    private Button.OnTooltip tooltip(int id) {
+        String key = switch (id) {
+            case WandMenu.CANCEL -> "cancel_operation";
+            case WandMenu.REPAIR -> "repair_tip";
+            default -> null;
+        };
+        return key == null ? Button.NO_TOOLTIP : (button, pose, x, y) -> renderTooltip(pose, BuildWand.tr(key), x, y);
     }
 }

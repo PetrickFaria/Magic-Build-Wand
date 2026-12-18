@@ -12,7 +12,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 import java.util.Optional;
 
 final class WandNetwork {
-    private static final String VERSION = "1";
+    private static final String VERSION = "2";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
         BuildWand.id("main"), () -> VERSION, VERSION::equals, VERSION::equals);
 
@@ -30,7 +30,7 @@ final class WandNetwork {
     static void requestMenu() { CHANNEL.sendToServer(new Open()); }
 
     private static void open(ServerPlayer player) {
-        if (player == null || WandServer.busy(player) || player.isSpectator() || !player.isAlive() || player.containerMenu instanceof WandMenu) return;
+        if (player == null || player.isSpectator() || !player.isAlive() || player.containerMenu instanceof WandMenu) return;
         ItemStack wand = player.getMainHandItem();
         if (!(wand.getItem() instanceof WandItem)) return;
         int held = player.getInventory().selected;
