@@ -10,8 +10,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
-import net.minecraft.world.InteractionResultHolder;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -86,6 +84,11 @@ final class WandItem extends Item {
     }
 
     record Anchor(BlockPos pos, String dimension) {
+        boolean valid(Level level) {
+            return !level.isOutsideBuildHeight(pos) && level.getWorldBorder().isWithinBounds(pos)
+                && (!level.hasChunkAt(pos) || !level.getBlockState(pos).isAir());
+        }
+
         static Anchor get(ItemStack stack, Level level) {
             CompoundTag tag = stack.getTag();
             if (tag == null || !tag.contains("Anchor", Tag.TAG_COMPOUND)) return null;
@@ -114,13 +117,6 @@ final class WandItem extends Item {
                 context.getClickedPos(), context.isInside()));
         }
         return InteractionResult.sidedSuccess(context.getLevel().isClientSide);
-    }
-
-    @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
-        ItemStack stack = player.getItemInHand(hand);
-        if (hand != InteractionHand.MAIN_HAND || !player.isShiftKeyDown()) return InteractionResultHolder.pass(stack);
-        if (player instanceof ServerPlayer serverPlayer) Anchor.clear(serverPlayer.getMainHandItem());
-        return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }
 
     @Override public boolean isBarVisible(ItemStack stack) { return wear(stack) > 0; }

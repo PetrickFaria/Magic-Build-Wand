@@ -55,6 +55,15 @@ final class WandServer {
 
     private WandServer() {}
 
+    static void cancelSelection(ServerPlayer player) {
+        ItemStack wand = player.getMainHandItem();
+        if (wand.getItem() instanceof WandItem && canBuild(player) && player.containerMenu == player.inventoryMenu
+            && WandSettings.read(wand).mode().twoPoints() && WandItem.Anchor.get(wand, player.level) != null) {
+            WandItem.Anchor.clear(wand);
+            say(player, "selection_cancelled");
+        }
+    }
+
     static void activate(ServerPlayer player, BlockHitResult hit) {
         if (player.isShiftKeyDown()) {
             WandItem.Anchor.clear(player.getMainHandItem());
@@ -71,6 +80,10 @@ final class WandServer {
         WandSettings settings = WandSettings.read(wand);
         ServerLevel level = player.getLevel();
         WandItem.Anchor anchor = WandItem.Anchor.get(wand, level);
+        if (anchor != null && !anchor.valid(level)) {
+            WandItem.Anchor.clear(wand);
+            anchor = null;
+        }
         if (settings.mode().twoPoints() && anchor == null) {
             WandItem.Anchor.set(wand, level, hit.getBlockPos());
             say(player, "anchor");
@@ -191,6 +204,26 @@ final class WandServer {
                 job.tickProgress();
             }
         }
+    }
+
+    @SubscribeEvent
+    public static void dimensionChanged(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) clearSelections(player);
+    }
+
+    @SubscribeEvent
+    public static void respawned(PlayerEvent.Clone event) {
+        if (event.isWasDeath() && event.getEntity() instanceof ServerPlayer player) clearSelections(player);
+    }
+
+    private static void clearSelections(ServerPlayer player) {
+        var inventory = player.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.getItem() instanceof WandItem) WandItem.Anchor.clear(stack);
+        }
+        ItemStack carried = player.containerMenu.getCarried();
+        if (carried.getItem() instanceof WandItem) WandItem.Anchor.clear(carried);
     }
 
     @SubscribeEvent
@@ -436,8 +469,9 @@ final class WandServer {
             if (destroy && !history.creative && slot < 0) return false;
             ItemStack tool = slot >= 0 ? tools.getStackInSlot(slot) : ItemStack.EMPTY;
             var context = place ? Materials.context(player, pos, hit, Materials.one(material), orientation) : null;
+            BlockState predicted = null;
             if (place) {
-                BlockState predicted = Materials.placement(context);
+                predicted = Materials.placement(context, !destroy);
                 if (predicted == null || predicted == before) return false;
             }
 
@@ -448,7 +482,8 @@ final class WandServer {
             List<ItemStack> loot = destroy && !history.creative && level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS)
                 ? Materials.totals(Block.getDrops(before, level, pos, null, player, tool)) : List.of();
             if (place && !history.creative && !Materials.matches(source, material)) return false;
-            if (!changeBlock(player, pos, before, place ? context : null, Blocks.AIR.defaultBlockState(), hit.getDirection())) return false;
+            if (!changeBlock(player, pos, before, context, Blocks.AIR.defaultBlockState(), hit.getDirection(),
+                destroy ? null : predicted)) return false;
 
             invalidate(level, pos, history);
             if (!history.creative) {
@@ -533,7 +568,7 @@ final class WandServer {
             if (!before.isAir() && (!before.canSurvive(level, pos)
                 || !level.isUnobstructed(before, pos, net.minecraft.world.phys.shapes.CollisionContext.of(player)))) return false;
             if (!current.isAir() && breakEvent(player, pos, ItemStack.EMPTY, current) < 0) return false;
-            if (!changeBlock(player, pos, current, null, before, Direction.UP)) return false;
+            if (!changeBlock(player, pos, current, null, before, Direction.UP, null)) return false;
             invalidate(level, pos, history);
             if (!history.creative) {
                 for (ItemStack drop : drops) Materials.take(player, drop, drop.getCount());
@@ -570,7 +605,7 @@ final class WandServer {
 
     private static boolean changeBlock(ServerPlayer player, BlockPos pos, BlockState before,
                                        net.minecraft.world.item.context.BlockPlaceContext context,
-                                       BlockState target, Direction face) {
+                                       BlockState target, Direction face, BlockState ignoreMobsFor) {
         ServerLevel level = player.getLevel();
         if (level.captureBlockSnapshots || level.restoringBlockSnapshots || level.getBlockState(pos) != before) return false;
         if (context == null && target == before) return false;
@@ -582,8 +617,7 @@ final class WandServer {
         try {
             if (context != null) {
                 if (!before.isAir() && !level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)) return false;
-                BlockItem item = (BlockItem) context.getItemInHand().getItem();
-                if (!item.place(context).consumesAction() || level.getBlockState(pos).isAir()) return false;
+                if (!Materials.place(context, ignoreMobsFor).consumesAction() || level.getBlockState(pos).isAir()) return false;
             } else if (!level.setBlock(pos, target, Block.UPDATE_ALL)) return false;
 
             level.captureBlockSnapshots = false;

@@ -28,7 +28,7 @@ final class PreviewGeometry {
                     Extension.FULL);
             }
         } else if (settings.mode().geometric()) {
-            int radius = Selection.radius(settings, last.subtract(first));
+            double radius = Math.sqrt(Selection.squaredRadius(settings, last.subtract(first)));
             if (radius >= 4 || radius > 0 && limit < 25) {
                 Vec3 center = Vec3.atCenterOf(first);
                 switch (settings.mode()) {
@@ -49,7 +49,7 @@ final class PreviewGeometry {
         return edges.stream().map(edge -> clip(edge, minY, maxY)).filter(java.util.Objects::nonNull).toList();
     }
 
-    private static void planar(List<Edge> edges, WandSettings settings, Vec3 center, Vec3 u, Vec3 v, int radius) {
+    private static void planar(List<Edge> edges, WandSettings settings, Vec3 center, Vec3 u, Vec3 v, double radius) {
         Extension extension = settings.extension();
         double size = radius + 0.5;
         if (settings.mode() == ShapeMode.CIRCLE) {
@@ -73,7 +73,7 @@ final class PreviewGeometry {
         }
     }
 
-    private static void sphere(List<Edge> edges, Vec3 center, int radius, Extension extension) {
+    private static void sphere(List<Edge> edges, Vec3 center, double radius, Extension extension) {
         // Meridians describe the outline from any viewing direction.
         for (int i = 0; i < 8; i++) {
             double angle = Math.PI * i / 8;
@@ -82,7 +82,7 @@ final class PreviewGeometry {
         for (int i = -3; i <= 3; i++) {
             if (!extension.includes(i)) continue;
             double y = radius * i / 4.0;
-            arc(edges, center.add(0, y, 0), X, Z, Math.sqrt((double) radius * radius - y * y), Extension.FULL);
+            arc(edges, center.add(0, y, 0), X, Z, Math.sqrt(radius * radius - y * y), Extension.FULL);
         }
     }
 

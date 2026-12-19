@@ -8,6 +8,7 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.event.RegisterGuiOverlaysEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
+import net.minecraftforge.client.event.RenderHighlightEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.client.gui.overlay.VanillaGuiOverlay;
 import net.minecraftforge.client.settings.IKeyConflictContext;
@@ -16,6 +17,8 @@ import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.HitResult;
 import org.lwjgl.glfw.GLFW;
 
 @Mod.EventBusSubscriber(modid = BuildWand.ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
@@ -61,9 +64,28 @@ final class WandClient {
         @SubscribeEvent public static void mouse(InputEvent.MouseButton.Pre event) {
             if (event.getAction() == GLFW.GLFW_PRESS && holdingWand()
                 && MENU_KEY.isActiveAndMatches(InputConstants.Type.MOUSE.getOrCreate(event.getButton()))) {
+                Minecraft game = Minecraft.getInstance();
+                if (game.options.keyUse.matchesMouse(event.getButton()) && awaitingSecondPointInAir(game)) return;
                 event.setCanceled(true);
                 WandNetwork.requestMenu();
             }
+        }
+
+        @SubscribeEvent public static void use(InputEvent.InteractionKeyMappingTriggered event) {
+            if (!event.isUseItem() || event.getHand() != InteractionHand.MAIN_HAND || !holdingWand()) return;
+            Minecraft game = Minecraft.getInstance();
+            if (!awaitingSecondPointInAir(game)) return;
+            event.setCanceled(true);
+            event.setSwingHand(false);
+            WandNetwork.cancelSelection();
+            WandItem.Anchor.clear(game.player.getMainHandItem());
+            WandPreview.reset();
+        }
+
+        private static boolean awaitingSecondPointInAir(Minecraft game) {
+            if (game.hitResult == null || game.hitResult.getType() != HitResult.Type.MISS) return false;
+            var held = game.player.getMainHandItem();
+            return WandSettings.read(held).mode().twoPoints() && WandItem.Anchor.get(held, game.level) != null;
         }
 
         private static void suppressHotbar() {
@@ -81,6 +103,10 @@ final class WandClient {
 
         @SubscribeEvent public static void draw(RenderLevelStageEvent event) {
             if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_PARTICLES) WandPreview.draw(event);
+        }
+
+        @SubscribeEvent public static void highlight(RenderHighlightEvent.Block event) {
+            if (holdingWand() && WandPreview.validTarget(Minecraft.getInstance()) != null) event.setCanceled(true);
         }
     }
 }

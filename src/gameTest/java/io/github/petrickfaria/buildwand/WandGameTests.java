@@ -305,7 +305,7 @@ public final class WandGameTests {
             if (event.getEntity() == player) throw new IllegalStateException("Regression test placement exception");
         };
         MinecraftForge.EVENT_BUS.addListener(throwingListener);
-        click(test, player, BASE, Direction.UP);
+        click(test, player, BASE, Direction.DOWN);
         test.runAtTickTime(12, () -> {
             MinecraftForge.EVENT_BUS.unregister(throwingListener);
             require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.stop_failed"),
@@ -313,7 +313,7 @@ public final class WandGameTests {
             test.assertBlockPresent(Blocks.AIR, TARGET);
             require(player.getOffhandItem().getCount() == 2 && WandItem.wear(player.getMainHandItem()) == 0,
                 "rollback preserved materials and durability");
-            click(test, player, BASE, Direction.UP);
+            click(test, player, BASE, Direction.DOWN);
         });
         test.runAtTickTime(24, () -> {
             test.assertBlockPresent(Blocks.GLASS, TARGET);
@@ -357,7 +357,7 @@ public final class WandGameTests {
         new WandSettings(Operation.PLACE, ShapeMode.DIRECTION, 1, false, 5, Extension.FULL).write(stack);
         test.setBlock(BASE, Blocks.STONE);
         player.getInventory().setItem(35, new ItemStack(Items.STONE, 5));
-        click(test, player, BASE, Direction.UP);
+        click(test, player, BASE, Direction.DOWN);
         test.runAtTickTime(12, () -> {
             require(!WandServer.busy(player), "durability limit released the queue");
             require(player.lastMessage.equals("buildwand.stop_durability"), "report durability exhaustion");
@@ -365,7 +365,7 @@ public final class WandGameTests {
             test.assertBlockPresent(Blocks.STONE, TARGET);
             test.assertBlockPresent(Blocks.AIR, TARGET.above());
             WandItem.wear(stack, 0);
-            click(test, player, TARGET, Direction.UP);
+            click(test, player, TARGET, Direction.DOWN);
             require(WandServer.busy(player), "new operation after interruption");
         });
         test.runAtTickTime(24, () -> {
@@ -859,6 +859,192 @@ public final class WandGameTests {
             if (pos != null) require(points.add(pos.subtract(origin)), "duplicate position in " + options + " at " + pos);
         }
         return points;
+    }
+
+    @GameTest(template = "empty", batch = "selection")
+    public static void clearPendingSelectionWithoutCancellingActiveWork(GameTestHelper test) {
+        var player = player(test);
+        var wand = player.getMainHandItem();
+        test.setBlock(BASE, Blocks.STONE);
+        test.setBlock(BASE.east(2), Blocks.STONE);
+        for (ShapeMode mode : ShapeMode.values()) {
+            if (!mode.twoPoints()) continue;
+            settings(player, Operation.PLACE, mode);
+            click(test, player, BASE, Direction.UP);
+            require(WandItem.Anchor.get(wand, player.level).pos().equals(test.absolutePos(BASE)), "point marked for " + mode);
+            player.setXRot(-90);
+            require(WandItem.Anchor.get(wand, player.level) != null, "looking up leaves the first point");
+            WandServer.cancelSelection(player);
+            require(WandItem.Anchor.get(wand, player.level) == null && player.lastMessage.equals("buildwand.selection_cancelled"),
+                "air-click action clears only the point for " + mode);
+        }
+        settings(player, Operation.PLACE, ShapeMode.FILL);
+        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS, 12));
+        click(test, player, BASE, Direction.UP);
+        WandServer.dimensionChanged(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent(
+            player, net.minecraft.world.level.Level.OVERWORLD, net.minecraft.world.level.Level.NETHER));
+        require(WandItem.Anchor.get(wand, player.level) == null, "dimension transition clears a saved point");
+        click(test, player, BASE, Direction.UP);
+        click(test, player, BASE.east(2), Direction.UP);
+        require(WandItem.Anchor.get(wand, player.level) == null && WandServer.busy(player), "confirmed selection is active");
+        WandServer.cancelSelection(player);
+        require(WandServer.busy(player), "air click leaves the confirmed operation active");
+        test.runAtTickTime(12, () -> {
+            test.assertBlockPresent(Blocks.GLASS, BASE.east());
+            require(!WandServer.busy(player), "operation completed");
+            test.succeed();
+        });
+    }
+
+    @GameTest(template = "empty", batch = "mob-placement")
+    public static void placeThroughMobsButNotOtherBlockers(GameTestHelper test) {
+        var level = test.getLevel();
+        var player = player(test);
+        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS, 12));
+        settings(player, Operation.PLACE, ShapeMode.FILL);
+        BlockPos start = test.absolutePos(BASE);
+        BlockPos end = start.east(5);
+        level.setBlockAndUpdate(start, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(start.east(4), Blocks.GOLD_BLOCK.defaultBlockState());
+        level.setBlockAndUpdate(end, Blocks.STONE.defaultBlockState());
+
+        var villager = net.minecraft.world.entity.EntityType.VILLAGER.create(level);
+        var zombie = net.minecraft.world.entity.EntityType.ZOMBIE.create(level);
+        var stand = net.minecraft.world.entity.EntityType.ARMOR_STAND.create(level);
+        var entities = List.of(villager, zombie, stand);
+        for (int i = 0; i < entities.size(); i++) {
+            var entity = entities.get(i);
+            Vec3 center = Vec3.atBottomCenterOf(start.east(i + 1));
+            entity.setPos(center.x, center.y, center.z);
+            entity.setNoGravity(true);
+            entity.setInvulnerable(true);
+            entity.blocksBuilding = true;
+            level.addFreshEntity(entity);
+        }
+        villager.setNoAi(true);
+        zombie.setNoAi(true);
+
+        select(player, start, end);
+        test.runAtTickTime(12, () -> {
+            require(level.getBlockState(start.east()).is(Blocks.GLASS) && level.getBlockState(start.east(2)).is(Blocks.GLASS),
+                "normal placements through both mobs");
+            require(level.getBlockState(start.east(3)).isAir(), "non-mob collision is still blocked");
+            require(level.getBlockState(start.east(4)).is(Blocks.GOLD_BLOCK), "existing block is preserved");
+            require(villager.isAlive() && zombie.isAlive() && villager.blocksBuilding && zombie.blocksBuilding,
+                "neither mob was removed and both collision flags were restored");
+            require(player.getOffhandItem().getCount() == 10 && WandItem.wear(player.getMainHandItem()) == 2,
+                "charged only for the two placed blocks");
+            entities.forEach(net.minecraft.world.entity.Entity::discard);
+            test.succeed();
+        });
+    }
+
+    @GameTest(template = "empty", batch = "reverse-direction", timeoutTicks = 220)
+    public static void placeThroughTheCenterOfAllSixFaces(GameTestHelper test) {
+        var level = test.getLevel();
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        new WandSettings(Operation.PLACE, ShapeMode.DIRECTION, 1, false, 25, Extension.FULL).write(player.getMainHandItem());
+        BlockPos center = new BlockPos(700, 180, 700);
+        var chunks = loadTestChunks(level, center.offset(-25, 0, -25), center.offset(25, 0, 25));
+        level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
+        var sequence = test.startSequence();
+        for (Direction face : Direction.values()) {
+            sequence.thenExecute(() -> {
+                for (int i = 1; i <= 25; i++) {
+                    level.setBlock(center.relative(face.getOpposite(), i), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+                player.setPos(center.getX() + 0.5, center.getY() + 1.1, center.getZ() + 0.5);
+                clickAbsolute(player, center, face);
+                require(WandServer.busy(player), "direction queued " + face);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "direction finished " + face))
+                .thenExecute(() -> {
+                    for (int i = 1; i <= 25; i++) {
+                        require(level.getBlockState(center.relative(face.getOpposite(), i)).is(Blocks.GLASS),
+                            "full center path " + face + " step " + i);
+                    }
+                    require(level.getBlockState(center).is(Blocks.STONE), "clicked block remained intact");
+                });
+        }
+        sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "inclusive-radius", timeoutTicks = 5000)
+    public static void radius75BuildReachesBothEndsAndPreservesTheClickedBlock(GameTestHelper test) {
+        var key = ResourceKey.create(Registry.DIMENSION_REGISTRY, new ResourceLocation(BuildWand.ID, "test_void"));
+        var level = test.getLevel().getServer().getLevel(key);
+        require(level != null, "test dimension exists");
+        var player = new TestPlayer(level);
+        player.setGameMode(GameType.CREATIVE);
+        player.getInventory().setItem(0, wand("netherite"));
+        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        var settings = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.FULL);
+        settings.write(player.getMainHandItem());
+        BlockPos center = new BlockPos(120, 120, 0);
+        BlockPos clicked = center.south(75);
+        var hit = new BlockHitResult(Vec3.atCenterOf(clicked), Direction.UP, clicked, false);
+        var chunks = loadTestChunks(level, center.offset(-76, 0, -76), center.offset(76, 0, 76));
+        var positions = Selection.positions(level, settings, center, hit, Direction.NORTH);
+        int shell = 0;
+        while (positions.hasNext()) {
+            BlockPos pos = positions.next();
+            if (pos == null) continue;
+            shell++;
+            if (!level.getBlockState(pos).isAir()) level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+        int expected = shell;
+        level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(clicked, Blocks.GOLD_BLOCK.defaultBlockState());
+        select(player, center, clicked);
+        player.setPos(center.getX() + 0.5, 240, 0.5);
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "finished radius-75 shell"))
+            .thenExecute(() -> {
+                var check = Selection.positions(level, settings, center, hit, Direction.NORTH);
+                int placed = 0;
+                while (check.hasNext()) {
+                    BlockPos pos = check.next();
+                    if (pos != null && level.getBlockState(pos).is(Blocks.GLASS)) placed++;
+                }
+                require(placed == expected - 1, "complete shell except for occupied gold marker");
+                for (Direction face : Direction.values()) {
+                    BlockPos outer = center.relative(face, 75);
+                    require(level.getBlockState(outer).is(face == Direction.SOUTH ? Blocks.GOLD_BLOCK : Blocks.GLASS),
+                        "radius 75 is inclusive toward " + face);
+                    require(level.getBlockState(center.relative(face, 76)).isAir(), "no growth past radius 75");
+                }
+                unloadTestChunks(level, chunks);
+            }).thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "inclusive-radius")
+    public static void diagonalEndpointUsesItsExactSquaredDistance(GameTestHelper test) {
+        var level = test.getLevel();
+        BlockPos origin = new BlockPos(0, 120, 0);
+        for (ShapeMode mode : new ShapeMode[]{ShapeMode.CIRCLE, ShapeMode.SPHERE, ShapeMode.SQUARE, ShapeMode.CUBE}) {
+            for (int plane : new int[]{1, 2, 4, 7}) {
+                BlockPos delta = plane == 2 ? new BlockPos(8, 3, 0)
+                    : plane == 4 ? new BlockPos(0, 3, 8) : new BlockPos(8, 0, -3);
+                BlockPos end = origin.offset(delta);
+                var hit = new BlockHitResult(Vec3.atCenterOf(end), Direction.UP, end, false);
+                for (boolean hollow : new boolean[]{false, true}) {
+                    var full = new WandSettings(Operation.PLACE, mode, plane, hollow, 1, Extension.FULL);
+                    Set<BlockPos> points = geometry(level, origin, hit, full);
+                    require(points.contains(delta) && points.contains(delta.multiply(-1)), "inclusive symmetric endpoints " + full);
+                    int edge = Selection.radius(full, delta);
+                    require(!points.contains(new BlockPos(edge + 1, 0, 0)), "no blanket radius increment " + full);
+                    if (mode == ShapeMode.CIRCLE || mode == ShapeMode.SPHERE) {
+                        require(!points.contains(new BlockPos(edge, 0, 0)), "diagonal rounding did not expand the axial radius");
+                    }
+                    var upper = new WandSettings(Operation.PLACE, mode, plane, hollow, 1, Extension.UPPER);
+                    var lower = new WandSettings(Operation.PLACE, mode, plane, hollow, 1, Extension.LOWER);
+                    var combined = geometry(level, origin, hit, upper);
+                    combined.addAll(geometry(level, origin, hit, lower));
+                    require(combined.equals(points), "halves preserve the exact full boundary " + full);
+                }
+            }
+        }
+        test.succeed();
     }
 
     @GameTest(template = "empty")

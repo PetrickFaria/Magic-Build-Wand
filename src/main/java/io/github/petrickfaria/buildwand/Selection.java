@@ -25,11 +25,14 @@ final class Selection {
             case DIRECTION -> line(hit, facing, place, settings.length()).iterator();
             case FILL -> new Volume(anchor, Box.between(BlockPos.ZERO, end.subtract(anchor)).clipHeight(level, anchor), settings, 0);
             default -> {
-                int radius = radius(settings, end.subtract(anchor));
+                long squared = squaredRadius(settings, end.subtract(anchor));
+                int radius = enclosingRadius(squared);
                 Box limits = new Box(-radius, -radius, -radius, radius, radius, radius)
                     .clipHeight(level, anchor).clipExtension(settings.extension());
-                if (settings.mode() == ShapeMode.SPHERE && settings.hollow()) yield new HollowSphere(anchor, limits, radius);
-                yield new Volume(anchor, limits, settings, radius);
+                if (settings.mode() == ShapeMode.SPHERE && settings.hollow()) {
+                    yield new HollowSphere(anchor, limits, radius, squared);
+                }
+                yield new Volume(anchor, limits, settings, squared);
             }
         };
     }
@@ -49,13 +52,17 @@ final class Selection {
 
     static List<BlockPos> line(BlockHitResult hit, Direction facing, boolean place, int length) {
         int[] cell = cell(hit, facing);
-        Vec3 up = up(hit.getDirection(), facing);
-        Vec3 normal = Vec3.atLowerCornerOf(hit.getDirection().getNormal());
-        Vec3 right = up.cross(normal);
-        Vec3 step = normal.scale(place ? 1 : -1).add(right.scale(cell[0])).add(up.scale(cell[1]));
-        BlockPos delta = new BlockPos(step.x, step.y, step.z);
+        BlockPos delta = lineStep(hit.getDirection(), facing, place, cell[0], cell[1]);
         return java.util.stream.IntStream.range(0, length)
             .mapToObj(i -> hit.getBlockPos().offset(delta.multiply(i + (place ? 1 : 0)))).toList();
+    }
+
+    static BlockPos lineStep(Direction face, Direction facing, boolean place, int column, int row) {
+        Vec3 normal = Vec3.atLowerCornerOf(face.getNormal());
+        Vec3 up = up(face, facing);
+        Vec3 step = normal.scale(place && (column != 0 || row != 0) ? 1 : -1)
+            .add(up.cross(normal).scale(column)).add(up.scale(row));
+        return new BlockPos(step.x, step.y, step.z);
     }
 
     static int[] cell(BlockHitResult hit, Direction facing) {
@@ -75,33 +82,47 @@ final class Selection {
     }
 
     static int radius(WandSettings settings, BlockPos delta) {
+        return enclosingRadius(squaredRadius(settings, delta));
+    }
+
+    private static int enclosingRadius(long squared) {
+        int floor = (int) Math.sqrt(squared);
+        return (long) floor * floor < squared ? floor + 1 : floor;
+    }
+
+    static long squaredRadius(WandSettings settings, BlockPos delta) {
         int x = Math.abs(delta.getX());
         int y = Math.abs(delta.getY());
         int z = Math.abs(delta.getZ());
-        if (settings.mode() == ShapeMode.CUBE) return Math.max(x, Math.max(y, z));
-        if (settings.mode() == ShapeMode.SPHERE) return (int) Math.sqrt(norm(x, y, z));
-        int radius = 0;
+        if (settings.mode() == ShapeMode.CUBE) return square(Math.max(x, Math.max(y, z)));
+        if (settings.mode() == ShapeMode.SPHERE) return norm(x, y, z);
+        long radius = 0;
         if ((settings.planes() & 1) != 0) radius = projectedRadius(settings.mode(), x, z);
         if ((settings.planes() & 2) != 0) radius = Math.max(radius, projectedRadius(settings.mode(), x, y));
         if ((settings.planes() & 4) != 0) radius = Math.max(radius, projectedRadius(settings.mode(), y, z));
         return radius;
     }
 
-    private static int projectedRadius(ShapeMode mode, int a, int b) {
-        return mode == ShapeMode.CIRCLE ? (int) Math.sqrt(norm(a, b, 0)) : Math.max(a, b);
+    private static long projectedRadius(ShapeMode mode, int a, int b) {
+        return mode == ShapeMode.CIRCLE ? norm(a, b, 0) : square(Math.max(a, b));
     }
+
+    private static long square(int value) { return (long) value * value; }
 
     private static long norm(int x, int y, int z) {
         return (long) x * x + (long) y * y + (long) z * z;
     }
 
-    private static boolean disk(int x, int y, int radius, boolean hollow) {
-        long limit = (long) radius * radius;
+    private static boolean disk(int x, int y, long limit, boolean hollow) {
         return norm(x, y, 0) <= limit && (!hollow || norm(Math.abs(x) + 1, y, 0) > limit
             || norm(x, Math.abs(y) + 1, 0) > limit);
     }
 
     static boolean includes(WandSettings settings, int radius, int x, int y, int z) {
+        return includes(settings, square(radius), x, y, z);
+    }
+
+    private static boolean includes(WandSettings settings, long limit, int x, int y, int z) {
         int a = Math.abs(x), b = Math.abs(y), c = Math.abs(z);
         int edge = Math.max(a, Math.max(b, c));
         Extension extension = settings.extension();
@@ -110,16 +131,15 @@ final class Selection {
         boolean yz = x == 0 && (settings.planes() & 4) != 0 && extension.includes(y);
         return switch (settings.mode()) {
             case FILL -> true;
-            case CUBE -> extension.includes(y) && edge <= radius && (!settings.hollow() || edge == radius);
+            case CUBE -> extension.includes(y) && square(edge) <= limit && (!settings.hollow() || square(edge) == limit);
             case SPHERE -> {
-                long limit = (long) radius * radius;
                 yield extension.includes(y) && norm(a, b, c) <= limit && (!settings.hollow() ||
                     norm(a + 1, b, c) > limit || norm(a, b + 1, c) > limit || norm(a, b, c + 1) > limit);
             }
-            case CIRCLE -> (xz && disk(x, z, radius, settings.hollow()))
-                || (xy && disk(x, y, radius, settings.hollow()))
-                || (yz && disk(y, z, radius, settings.hollow()));
-            case SQUARE -> edge <= radius && (!settings.hollow() || edge == radius) && (xz || xy || yz);
+            case CIRCLE -> (xz && disk(x, z, limit, settings.hollow()))
+                || (xy && disk(x, y, limit, settings.hollow()))
+                || (yz && disk(y, z, limit, settings.hollow()));
+            case SQUARE -> square(edge) <= limit && (!settings.hollow() || square(edge) == limit) && (xz || xy || yz);
             default -> false;
         };
     }
@@ -203,17 +223,17 @@ final class Selection {
         private int nextStart;
         private boolean hasPositiveInterval;
 
-        HollowSphere(BlockPos origin, Box limits, int radius) {
+        HollowSphere(BlockPos origin, Box limits, int radius, long squaredRadius) {
             this.origin = origin;
             this.limits = limits;
             this.radius = radius;
-            this.squaredRadius = (long) radius * radius;
+            this.squaredRadius = squaredRadius;
             if (limits.size() == 0) ring = radius + 1;
         }
 
         int upperBound(int limit) {
             if (radius > 16) return (int) Math.min(limit, 6L * (2L * radius + 1) * (2L * radius + 1));
-            var count = new HollowSphere(origin, limits, radius);
+            var count = new HollowSphere(origin, limits, radius, squaredRadius);
             int total = 0;
             while (total < limit && count.hasNext()) {
                 if (count.next() != null) total++;
@@ -288,17 +308,19 @@ final class Selection {
         private final Box limits;
         private final WandSettings settings;
         private final int radius;
+        private final long squaredRadius;
         private final int end;
         private int shell;
         private Box slice;
         private int x, y, z;
         private boolean canSkipRun;
 
-        Volume(BlockPos origin, Box limits, WandSettings settings, int radius) {
+        Volume(BlockPos origin, Box limits, WandSettings settings, long squaredRadius) {
             this.origin = origin;
             this.limits = limits;
             this.settings = settings;
-            this.radius = radius;
+            this.squaredRadius = squaredRadius;
+            this.radius = enclosingRadius(squaredRadius);
             this.end = limits.size() == 0 ? -1 : Math.max(Math.max(-limits.x0, limits.x1),
                 Math.max(Math.max(-limits.y0, limits.y1), Math.max(-limits.z0, limits.z1)));
             if (settings.hollow() && (settings.mode() == ShapeMode.CUBE || settings.mode() == ShapeMode.SQUARE)) {
@@ -317,7 +339,7 @@ final class Selection {
                 for (int y = limits.y0; y <= limits.y1; y++) {
                     for (int z = limits.z0; z <= limits.z1; z++) {
                         for (int x = limits.x0; x <= limits.x1; x++) {
-                            if (includes(settings, radius, x, y, z) && ++count >= limit) return limit;
+                        if (includes(settings, squaredRadius, x, y, z) && ++count >= limit) return limit;
                         }
                     }
                 }
@@ -401,7 +423,7 @@ final class Selection {
 
         @Override public BlockPos next() {
             if (!hasNext()) throw new java.util.NoSuchElementException();
-            BlockPos pos = includes(settings, radius, x, y, z) ? origin.offset(x, y, z) : null;
+            BlockPos pos = includes(settings, squaredRadius, x, y, z) ? origin.offset(x, y, z) : null;
             canSkipRun = x < slice.x1;
             advanceX();
             return pos;

@@ -12,11 +12,12 @@ import net.minecraftforge.network.simple.SimpleChannel;
 import java.util.Optional;
 
 final class WandNetwork {
-    private static final String VERSION = "4";
+    private static final String VERSION = "5";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
         BuildWand.id("main"), () -> VERSION, VERSION::equals, VERSION::equals);
 
     private record Open() {}
+    private record CancelSelection() {}
 
     static void register() {
         CHANNEL.registerMessage(0, Open.class, (message, buffer) -> {}, buffer -> new Open(),
@@ -25,9 +26,18 @@ final class WandNetwork {
                 context.enqueueWork(() -> open(context.getSender()));
                 context.setPacketHandled(true);
             }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(1, CancelSelection.class, (message, buffer) -> {}, buffer -> new CancelSelection(),
+            (message, supplier) -> {
+                var context = supplier.get();
+                context.enqueueWork(() -> {
+                    if (context.getSender() != null) WandServer.cancelSelection(context.getSender());
+                });
+                context.setPacketHandled(true);
+            }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
     }
 
     static void requestMenu() { CHANNEL.sendToServer(new Open()); }
+    static void cancelSelection() { CHANNEL.sendToServer(new CancelSelection()); }
 
     private static void open(ServerPlayer player) {
         if (player == null || player.isSpectator() || !player.isAlive() || player.containerMenu instanceof WandMenu) return;

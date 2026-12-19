@@ -5,6 +5,8 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -19,6 +21,7 @@ import net.minecraft.world.level.block.piston.MovingPistonBlock;
 import net.minecraft.world.level.block.piston.PistonBaseBlock;
 import net.minecraft.world.level.block.piston.PistonHeadBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
@@ -30,6 +33,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 final class Materials {
     private static final Method PLACEMENT = ObfuscationReflectionHelper.findMethod(
@@ -172,16 +176,48 @@ final class Materials {
         };
     }
 
-    static BlockState placement(BlockPlaceContext context) {
+    static BlockState placement(BlockPlaceContext context, boolean ignoreMobs) {
         if (!(context.getItemInHand().getItem() instanceof BlockItem item)) return null;
         BlockPlaceContext updated = item.updatePlacementContext(context);
         if (updated == null || !updated.getClickedPos().equals(context.getClickedPos())) return null;
+        BlockState state = predict(item, updated);
+        if (state != null || !ignoreMobs) return state;
+        // BlockItem.getPlacementState already checks entity collision before returning a state.
+        List<Mob> mobs = buildingMobs(updated, new AABB(updated.getClickedPos()));
+        return mobs.isEmpty() ? null : ignoringBuildingMobs(mobs, () -> predict(item, updated));
+    }
+
+    private static BlockState predict(BlockItem item, BlockPlaceContext context) {
         try {
-            BlockState state = (BlockState) PLACEMENT.invoke(item, updated);
+            BlockState state = (BlockState) PLACEMENT.invoke(item, context);
             return state != null && supported(state) && !state.isAir() && context.getLevel().isUnobstructed(
                 state, context.getClickedPos(), CollisionContext.of(context.getPlayer())) ? state : null;
         } catch (IllegalAccessException | InvocationTargetException exception) {
             throw new IllegalStateException("Could not determine wand placement", exception);
+        }
+    }
+
+    static InteractionResult place(BlockPlaceContext context, BlockState ignoreMobsFor) {
+        BlockItem item = (BlockItem) context.getItemInHand().getItem();
+        if (ignoreMobsFor == null) return item.place(context);
+        BlockPos pos = context.getClickedPos();
+        var collision = ignoreMobsFor.getCollisionShape(context.getLevel(), pos, CollisionContext.of(context.getPlayer()));
+        if (collision.isEmpty()) return item.place(context);
+        List<Mob> mobs = buildingMobs(context, collision.bounds().move(pos));
+        return mobs.isEmpty() ? item.place(context) : ignoringBuildingMobs(mobs, () -> item.place(context));
+    }
+
+    private static List<Mob> buildingMobs(BlockPlaceContext context, AABB bounds) {
+        return context.getLevel().getEntitiesOfClass(Mob.class, bounds, mob -> mob.blocksBuilding && !mob.isRemoved());
+    }
+
+    private static <T> T ignoringBuildingMobs(List<Mob> mobs, Supplier<T> action) {
+        // Preserve the original placement checks and callbacks. Restore flags before the tick continues.
+        for (Mob mob : mobs) mob.blocksBuilding = false;
+        try {
+            return action.get();
+        } finally {
+            for (Mob mob : mobs) mob.blocksBuilding = true;
         }
     }
 }
