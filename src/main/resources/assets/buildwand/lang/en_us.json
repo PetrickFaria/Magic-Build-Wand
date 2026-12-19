@@ -37,7 +37,7 @@
   "buildwand.first": "Right-click to set the first point",
   "buildwand.cancel": "Right-click the air to clear the first point",
   "buildwand.selection_cancelled": "Selection cancelled.",
-  "buildwand.preview_deferred": "Blue: beyond the current batch",
+  "buildwand.preview_deferred": "Blue outline: beyond the current batch",
   "buildwand.tools_label": "Tools",
   "buildwand.operation_label": "Operation",
   "buildwand.format_label": "Shape",

@@ -192,8 +192,8 @@ final class PreviewMesh implements AutoCloseable {
                     ModelData.EMPTY, layer);
             }
         }
-        // Models give placement its shape. Destruction and replacement also show affected outlines.
-        if (operation != Operation.PLACE) {
+        // A blue outline identifies deferred blocks even when the material texture has no blue channel.
+        if (operation != Operation.PLACE || !scheduled) {
             var shape = state.getShape(view, pos);
             WandPreview.drawShape(bakePose, lineBuffer, shape,
                 scheduled ? 1F : 0.66F, scheduled ? (operation == Operation.DESTROY ? 0.15F : 0.95F) : 0.73F,
@@ -227,7 +227,7 @@ final class PreviewMesh implements AutoCloseable {
         if (visible.isEmpty()) return;
         visible.sort(Comparator.comparingDouble((Region region) -> region.distance).reversed());
         if (operation != Operation.DESTROY) drawLayer(event, camera, MODELS, true);
-        if (operation != Operation.PLACE) drawLayer(event, camera, OUTLINES, false);
+        drawLayer(event, camera, OUTLINES, false);
     }
 
     private void drawLayer(RenderLevelStageEvent event, Vec3 camera, RenderType layer, boolean models) {

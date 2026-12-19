@@ -32,7 +32,7 @@ O JAR é gerado em `build/libs/MagicBuildWand-1.0.4.jar`. Os sete PNGs aprovados
 ## Limites da compilação atual
 
 - O total mostrado durante a operação é uma estimativa de quantas posições ainda podem ser processadas, considerando a seleção e os limites iniciais. Posições em chunks descarregados são ignoradas para evitar forçar o carregamento do mundo.
-- A prévia constrói a malha por região e mostra os modelos com 75% de opacidade. O azul indica posições além do lote atual. Chunks carregados e faces visíveis definem o que a câmera pode mostrar. O servidor confirma materiais, ferramentas, permissões e posições válidas durante a execução.
+- A prévia constrói a malha por região e mostra os modelos com 75% de opacidade. Contornos azuis indicam posições além do lote atual. Chunks carregados e faces visíveis definem o que a câmera pode mostrar. O servidor confirma materiais, ferramentas, permissões e posições válidas durante a execução.
 - Em **Colocar**, a varinha ignora a colisão com mobs durante a colocação. A física normal do Minecraft volta a valer em seguida.
 - As operações pulam blocos com entidades de bloco, como baús, e algumas estruturas de múltiplas posições, como camas e portas.
 - O histórico de desfazer fica na memória do servidor durante a sessão. Desfazer exige os recursos e o XP recuperados na operação e pode pular posições alteradas, descarregadas ou protegidas. O histórico é limitado para evitar acumular operações grandes.

@@ -37,7 +37,7 @@
   "buildwand.first": "Clique direito para marcar o primeiro ponto",
   "buildwand.cancel": "Clique no ar para limpar o primeiro ponto",
   "buildwand.selection_cancelled": "Seleção cancelada.",
-  "buildwand.preview_deferred": "Azul: além do lote atual",
+  "buildwand.preview_deferred": "Contorno azul: além do lote atual",
   "buildwand.tools_label": "Ferramentas",
   "buildwand.operation_label": "Operação",
   "buildwand.format_label": "Formato",
