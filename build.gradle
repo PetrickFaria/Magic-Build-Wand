@@ -2,7 +2,7 @@ plugins {
     id 'net.minecraftforge.gradle' version '6.0.54'
 }
 
-version = '1.0.6'
+version = '1.0.7'
 group = 'io.github.petrickfaria.buildwand'
 base.archivesName = 'MagicBuildWand'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
@@ -48,19 +48,20 @@ tasks.named('jar') {
 
 tasks.register('verifySprites') {
     doLast {
+        int size = 32
         int[] silhouette = null
         ['wooden', 'stone', 'iron', 'gold', 'emerald', 'diamond', 'netherite'].each { tier ->
             def path = file("src/main/resources/assets/buildwand/textures/item/${tier}_build_wand.png")
             def sprite = path.isFile() ? javax.imageio.ImageIO.read(path) : null
-            if (sprite == null || sprite.width != 64 || sprite.height != 64 || !sprite.colorModel.hasAlpha()) {
-                throw new GradleException("Expected a 64×64 RGBA sprite: ${path.name}")
+            if (sprite == null || sprite.width != size || sprite.height != size || !sprite.colorModel.hasAlpha()) {
+                throw new GradleException("Expected a ${size}×${size} RGBA sprite: ${path.name}")
             }
-            int[] alpha = sprite.getRGB(0, 0, 64, 64, null, 0, 64).collect { (it >>> 24) } as int[]
+            int[] alpha = sprite.getRGB(0, 0, size, size, null, 0, size).collect { (it >>> 24) } as int[]
             if (!alpha.contains(255) || alpha.any { it != 0 && it != 255 }) {
                 throw new GradleException("Expected opaque pixels without antialiasing: ${path.name}")
             }
-            for (int i = 0; i < 64; i++) {
-                if (alpha[i] || alpha[63 * 64 + i] || alpha[i * 64] || alpha[i * 64 + 63]) {
+            for (int i = 0; i < size; i++) {
+                if (alpha[i] || alpha[(size - 1) * size + i] || alpha[i * size] || alpha[i * size + size - 1]) {
                     throw new GradleException("Expected a transparent border: ${path.name}")
                 }
             }

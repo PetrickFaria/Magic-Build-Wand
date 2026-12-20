@@ -27,7 +27,7 @@ MagicBuildWand usa o ID interno `buildwand` e conserva os registros, ferramentas
 ./gradlew runClient
 ```
 
-O JAR é gerado em `build/libs/MagicBuildWand-1.0.6.jar`. Os sete PNGs ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica as dimensões, a transparência e a silhueta compartilhada antes de empacotar.
+O JAR é gerado em `build/libs/MagicBuildWand-1.0.7.jar`. Os sete PNGs de 32 × 32 ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica as dimensões, a transparência e a silhueta compartilhada antes de empacotar.
 
 ## Limites da compilação atual
 
