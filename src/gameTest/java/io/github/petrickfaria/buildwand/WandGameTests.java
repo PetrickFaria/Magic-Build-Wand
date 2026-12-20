@@ -119,12 +119,23 @@ public final class WandGameTests {
     public static void registrationRecipesPersistenceAndXp(GameTestHelper test) {
         require(net.minecraftforge.fml.ModList.get().getModContainerById("buildwand").orElseThrow()
             .getModInfo().getDisplayName().equals("MagicBuildWand"), "public name with the original internal mod ID");
-        int[] capacities = {25, 50, 100, 250, 500, 1000, 1_000_000};
+        int[] capacities = {250, 500, 1_000, 5_000, 10_000, 25_000, 1_000_000};
+        int[] legacyDurabilities = {125, 250, 500, 1_250, 2_500, 5_000, 5_000_000};
         int index = 0;
         for (String tier : BuildWand.WANDS.keySet()) {
             ItemStack stack = wand(tier);
             WandItem item = (WandItem) stack.getItem();
-            require(item.capacity == capacities[index++] && item.durability == item.capacity * 5, tier);
+            require(item.capacity == capacities[index] && item.durability == capacities[index] * 5, tier);
+            require(WandItem.remaining(stack) == item.durability, "new wand has full durability: " + tier);
+            int oldMax = legacyDurabilities[index++];
+            stack.getOrCreateTag().putInt("Wear", oldMax * 2 / 5);
+            var legacy = ItemStack.of(stack.save(new CompoundTag()));
+            int expectedWear = item.durability * 2 / 5;
+            require(WandItem.wear(legacy) == expectedWear, "legacy wear keeps its proportion: " + tier);
+            require(!legacy.getOrCreateTag().contains("WearMax"), "reading legacy NBT leaves it intact");
+            WandItem.wear(legacy, expectedWear + 1);
+            var migrated = ItemStack.of(legacy.save(new CompoundTag()));
+            require(WandItem.wear(migrated) == expectedWear + 1, "current wear survives a reload exactly: " + tier);
             var recipe = test.getLevel().getRecipeManager().byKey(BuildWand.id(tier + "_build_wand")).orElseThrow();
             require(recipe.getType() == RecipeType.CRAFTING && recipe.getResultItem().getItem() == item, "recipe: " + tier);
         }
@@ -133,7 +144,7 @@ public final class WandGameTests {
         var tools = WandItem.tools(stack);
         for (int slot = 0; slot < 9; slot++) tools.setStackInSlot(slot, new ItemStack(Items.IRON_PICKAXE));
         require(!tools.isItemValid(0, new ItemStack(Items.DIAMOND_SWORD)), "tool filter");
-        WandItem.wear(stack, 125);
+        stack.getOrCreateTag().putInt("Wear", 125);
         var options = new WandSettings(Operation.REPLACE, ShapeMode.CIRCLE, 7, true, 25, Extension.FULL);
         options.write(stack);
         stack.getOrCreateTag().remove("Extension");
@@ -144,9 +155,9 @@ public final class WandGameTests {
         Experience.change(player, 10);
         Experience.repair(player);
         require(Experience.available(player) == 0 && WandItem.remaining(stack) == 100, "partial XP repair");
-        Experience.change(player, 10);
+        Experience.change(player, 120);
         Experience.repair(player);
-        require(Experience.available(player) == 7 && WandItem.remaining(stack) == 125, "round-up XP repair");
+        require(Experience.available(player) == 5 && WandItem.remaining(stack) == 1_250, "10 durability per XP");
         test.succeed();
     }
 
@@ -376,28 +387,42 @@ public final class WandGameTests {
     }
 
     @GameTest(template = "empty", batch = "queue")
-    public static void earlyCapacityAndCompatibleSettings(GameTestHelper test) {
+    public static void woodCapacityCountsOnlySuccessfulChangesForAllOperations(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
-        var settings = new WandSettings(Operation.PLACE, ShapeMode.CUBE, 1, false, 1, Extension.FULL);
-        settings.write(player.getMainHandItem());
-        ItemStack saved = ItemStack.of(player.getMainHandItem().save(new CompoundTag()));
-        player.getInventory().setItem(0, saved);
-        require(WandSettings.read(saved).equals(settings), "saved wand settings remain compatible");
-        test.setBlock(BASE, Blocks.STONE);
-        test.setBlock(BASE.east(2), Blocks.STONE);
-        click(test, player, BASE, Direction.UP);
-        click(test, player, BASE.east(2), Direction.UP);
-        test.runAtTickTime(20, () -> {
-            require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.stop_capacity"),
-                "completion at 25 releases the creative job and reports the cap");
-            int count = 0;
-            for (BlockPos pos : BlockPos.betweenClosed(BASE.offset(-2, -2, -2), BASE.offset(2, 2, 2))) {
-                if (test.getBlockState(pos).is(Blocks.STONE)) count++;
-            }
-            require(count == 27, "25 new blocks in a larger cube, and both selected vertices preserved");
-            test.succeed();
-        });
+        var level = test.getLevel();
+        BlockPos first = test.absolutePos(BASE.above(10));
+        BlockPos last = first.offset(5, 5, 7);
+        int volume = 288;
+        var sequence = test.startSequence();
+        for (Operation operation : Operation.values()) {
+            sequence.thenExecute(() -> {
+                settings(player, operation, ShapeMode.FILL);
+                player.getInventory().offhand.set(0, new ItemStack(operation == Operation.DESTROY ? Items.STONE : Items.GLASS));
+                boolean place = operation == Operation.PLACE;
+                for (BlockPos pos : BlockPos.betweenClosed(first, last)) {
+                    level.setBlock(pos, (place ? Blocks.AIR : Blocks.STONE).defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+                Block marker = operation == Operation.DESTROY ? Blocks.DIRT : Blocks.STONE;
+                level.setBlockAndUpdate(first, marker.defaultBlockState());
+                level.setBlockAndUpdate(last, marker.defaultBlockState());
+                select(player, first, last);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "operation finished: " + operation))
+                .thenExecute(() -> {
+                    require(player.lastMessage.equals("buildwand.stop_capacity"), "wood reaches its capacity: " + operation);
+                    Block changed = operation == Operation.DESTROY ? Blocks.AIR : Blocks.GLASS;
+                    require(countBlocks(level, first, last, changed) == 250, "exactly 250 successful changes: " + operation);
+                    Block unchanged = switch (operation) {
+                        case PLACE -> Blocks.AIR;
+                        case REPLACE, DESTROY -> Blocks.STONE;
+                    };
+                    int markers = operation == Operation.REPLACE ? 0 : 2;
+                    require(countBlocks(level, first, last, unchanged) == volume - 250 - markers,
+                        "remaining positions preserved: " + operation);
+                    require(WandItem.wear(player.getMainHandItem()) == 0, "creative does not wear the wand");
+                });
+        }
+        sequence.thenSucceed();
     }
 
     @GameTest(template = "empty", timeoutTicks = 600, batch = "sphere")
@@ -524,7 +549,7 @@ public final class WandGameTests {
         var player = player(test);
         var level = test.getLevel();
         var inventory = player.getInventory();
-        inventory.setItem(0, wand("diamond"));
+        inventory.setItem(0, wand("iron"));
         settings(player, Operation.PLACE, ShapeMode.FILL);
         for (int slot = 1; slot <= 25; slot++) inventory.setItem(slot, new ItemStack(Items.GLASS, 64));
         inventory.offhand.set(0, new ItemStack(Items.GLASS, 64));
@@ -554,7 +579,7 @@ public final class WandGameTests {
                 require(progress.scan().occupied() >= 1000 && progress.processed() == 0,
                     "search through the occupied prefix advances without counting placements");
             })
-            .thenWaitUntil(() -> require(!WandServer.busy(player), "first fill stopped at diamond capacity"))
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "first fill stopped at iron capacity"))
             .thenExecute(() -> {
                 require(player.lastMessage.equals("buildwand.stop_capacity"), "capacity ended the first fill");
                 require(countBlocks(level, first, last, Blocks.GLASS) == 1000, "first fill placed exactly 1,000");

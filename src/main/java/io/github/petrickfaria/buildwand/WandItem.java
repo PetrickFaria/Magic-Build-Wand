@@ -27,21 +27,33 @@ final class WandItem extends Item {
     final int capacity;
     final int durability;
     final int outlineColor;
+    private final int legacyDurability;
 
-    WandItem(int capacity, int outlineColor) {
+    WandItem(int capacity, int legacyCapacity, int outlineColor) {
         super(new Properties().stacksTo(1).tab(CreativeModeTab.TAB_TOOLS));
         this.capacity = capacity;
         this.durability = capacity * 5;
         this.outlineColor = outlineColor;
+        this.legacyDurability = legacyCapacity * 5;
     }
 
     static int wear(ItemStack stack) {
         CompoundTag tag = stack.getTag();
-        return tag == null ? 0 : Mth.clamp(tag.getInt("Wear"), 0, ((WandItem) stack.getItem()).durability);
+        if (tag == null) return 0;
+        WandItem item = (WandItem) stack.getItem();
+        int savedMax = tag.getInt("WearMax");
+        // Old stacks stored raw wear without its durability scale. Read them without mutating their NBT.
+        if (savedMax <= 0) savedMax = item.legacyDurability;
+        int wear = Mth.clamp(tag.getInt("Wear"), 0, savedMax);
+        if (savedMax == item.durability) return wear;
+        return (int) (((long) wear * item.durability + savedMax / 2) / savedMax);
     }
 
     static void wear(ItemStack stack, int wear) {
-        stack.getOrCreateTag().putInt("Wear", Mth.clamp(wear, 0, ((WandItem) stack.getItem()).durability));
+        int max = ((WandItem) stack.getItem()).durability;
+        CompoundTag tag = stack.getOrCreateTag();
+        tag.putInt("Wear", Mth.clamp(wear, 0, max));
+        if (tag.getInt("WearMax") != max) tag.putInt("WearMax", max);
     }
 
     static int remaining(ItemStack stack) {
