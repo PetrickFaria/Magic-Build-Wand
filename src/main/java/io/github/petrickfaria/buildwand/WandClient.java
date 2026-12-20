@@ -10,7 +10,7 @@ import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.event.RegisterGuiOverlaysEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.event.RenderHighlightEvent;
-import net.minecraftforge.client.event.RenderLevelStageEvent;
+import net.minecraftforge.client.event.RenderLevelLastEvent;
 import net.minecraftforge.client.gui.overlay.VanillaGuiOverlay;
 import net.minecraftforge.client.settings.IKeyConflictContext;
 import net.minecraftforge.client.settings.KeyConflictContext;
@@ -105,8 +105,10 @@ final class WandClient {
             WandPreview.reset();
         }
 
-        @SubscribeEvent public static void draw(RenderLevelStageEvent event) {
-            if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_PARTICLES) WandPreview.draw(event);
+        // Forge 43 has no stage after the cloud and weather passes have composited their targets.
+        @SuppressWarnings("removal")
+        @SubscribeEvent public static void draw(RenderLevelLastEvent event) {
+            WandPreview.draw(event.getPoseStack(), event.getProjectionMatrix());
         }
 
         @SubscribeEvent public static void highlight(RenderHighlightEvent.Block event) {

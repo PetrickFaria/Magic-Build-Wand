@@ -5,11 +5,13 @@ import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Matrix4f;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
@@ -28,7 +30,6 @@ import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.client.model.data.ModelData;
 
 import java.util.ArrayDeque;
@@ -40,8 +41,7 @@ import java.util.List;
 /** A mesh cache for every planned position. Only occluded faces are omitted. */
 final class PreviewMesh implements AutoCloseable {
     static final float MODEL_OPACITY = 0.75F;
-    private static final RenderType MODELS = RenderType.translucentMovingBlock();
-    private static final RenderType OUTLINES = RenderType.lines();
+    private static final RenderType OUTLINES = PreviewRenderTypes.OUTLINES;
     private static final Direction[] FACES = Direction.values();
 
     private final Level level;
@@ -65,7 +65,7 @@ final class PreviewMesh implements AutoCloseable {
     PreviewMesh(Level level, Operation operation, BufferBuilder modelBuffer, BufferBuilder lineBuffer) {
         this.level = level;
         this.operation = operation;
-        modelLayer = operation == Operation.DESTROY ? PreviewRenderTypes.DESTRUCTION : MODELS;
+        modelLayer = operation == Operation.DESTROY ? PreviewRenderTypes.DESTRUCTION : PreviewRenderTypes.GHOSTS;
         this.modelBuffer = modelBuffer;
         this.lineBuffer = lineBuffer;
     }
@@ -368,34 +368,30 @@ final class PreviewMesh implements AutoCloseable {
         return true;
     }
 
-    void draw(RenderLevelStageEvent event, double distance) {
-        Vec3 camera = event.getCamera().getPosition();
+    void draw(PoseStack pose, Matrix4f projection, Vec3 camera, double distance) {
+        Frustum frustum = new Frustum(pose.last().pose(), projection);
+        frustum.prepare(camera.x, camera.y, camera.z);
         visible.clear();
         for (Region region : regions.values()) {
             double dx = region.center.x - camera.x, dz = region.center.z - camera.z;
             if (region.drawable && (region.models != null || region.lines != null) && dx * dx + dz * dz <= distance * distance
-                && level.hasChunkAt(region.origin) && event.getFrustum().isVisible(region.bounds)) {
+                && level.hasChunkAt(region.origin) && frustum.isVisible(region.bounds)) {
                 region.distance = region.center.distanceToSqr(camera);
                 visible.add(region);
             }
         }
         if (visible.isEmpty()) return;
         visible.sort(Comparator.comparingDouble((Region region) -> region.distance).reversed());
-        drawLayer(event, camera, modelLayer, true);
-        drawLayer(event, camera, OUTLINES, false);
+        drawLayer(pose, projection, camera, modelLayer, true);
+        drawLayer(pose, projection, camera, OUTLINES, false);
     }
 
-    private void drawLayer(RenderLevelStageEvent event, Vec3 camera, RenderType layer, boolean models) {
+    private void drawLayer(PoseStack pose, Matrix4f projection, Vec3 camera, RenderType layer, boolean models) {
         float[] color = RenderSystem.getShaderColor().clone();
         layer.setupRenderState();
         boolean ghost = models && operation != Operation.DESTROY;
-        if (ghost) {
-            RenderSystem.setShaderColor(1F, 1F, 1F, MODEL_OPACITY);
-            // The real world still occludes the preview. Ghosts must not occlude the point markers.
-            RenderSystem.depthMask(false);
-        }
+        if (ghost) RenderSystem.setShaderColor(1F, 1F, 1F, MODEL_OPACITY);
         try {
-            PoseStack pose = event.getPoseStack();
             for (Region region : visible) {
                 VertexBuffer buffer = models ? region.models : region.lines;
                 if (buffer == null) continue;
@@ -403,16 +399,13 @@ final class PreviewMesh implements AutoCloseable {
                 pose.translate(region.origin.getX() - camera.x, region.origin.getY() - camera.y,
                     region.origin.getZ() - camera.z);
                 buffer.bind();
-                buffer.drawWithShader(pose.last().pose(), event.getProjectionMatrix(), RenderSystem.getShader());
+                buffer.drawWithShader(pose.last().pose(), projection, RenderSystem.getShader());
                 pose.popPose();
             }
         } finally {
             VertexBuffer.unbind();
             layer.clearRenderState();
-            if (ghost) {
-                RenderSystem.depthMask(true);
-                RenderSystem.setShaderColor(color[0], color[1], color[2], color[3]);
-            }
+            if (ghost) RenderSystem.setShaderColor(color[0], color[1], color[2], color[3]);
         }
     }
 

@@ -3,9 +3,9 @@ package io.github.petrickfaria.buildwand;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Matrix4f;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiComponent;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -23,7 +23,6 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.items.ItemStackHandler;
 
 import java.util.Iterator;
@@ -273,7 +272,7 @@ final class WandPreview {
         if (text != null) GuiComponent.drawCenteredString(pose, game.font, text, width / 2, height - 76, 0xFFFFFF);
     }
 
-    static void draw(RenderLevelStageEvent event) {
+    static void draw(PoseStack pose, Matrix4f projection) {
         Minecraft game = Minecraft.getInstance();
         if (game.player == null || game.player.isSpectator() || game.screen != null || game.options.hideGui
             || !(game.player.getMainHandItem().getItem() instanceof WandItem tier)) {
@@ -286,13 +285,12 @@ final class WandPreview {
         var marker = anchor(player, player.getMainHandItem(), settings);
         update(game, tier, aim, settings, marker);
         boolean showMesh = scan != null && aim != null;
-        if (showMesh) scan.mesh.draw(event, (game.options.getEffectiveRenderDistance() + 1) * 16.0);
+        Vec3 camera = game.gameRenderer.getMainCamera().getPosition();
+        if (showMesh) scan.mesh.draw(pose, projection, camera, (game.options.getEffectiveRenderDistance() + 1) * 16.0);
         if (areaDestroy(settings)) return;
 
-        Vec3 camera = event.getCamera().getPosition();
-        PoseStack pose = event.getPoseStack();
         var buffers = game.renderBuffers().bufferSource();
-        VertexConsumer lines = buffers.getBuffer(RenderType.lines());
+        VertexConsumer lines = buffers.getBuffer(PreviewRenderTypes.OUTLINES);
         if (showMesh && (scan.eligible > scan.processable || scan.unknown)) {
             pose.pushPose();
             pose.translate(-camera.x, -camera.y, -camera.z);
@@ -309,7 +307,7 @@ final class WandPreview {
                 pose.popPose();
             }
         }
-        buffers.endBatch(RenderType.lines());
+        buffers.endBatch(PreviewRenderTypes.OUTLINES);
         VertexConsumer markers = buffers.getBuffer(PreviewRenderTypes.MARKERS);
         if (aim != null && (marker == null || !marker.pos().equals(aim.getBlockPos()))) {
             outline(pose, markers, player, aim.getBlockPos(), camera, marker == null ? tier.outlineColor : 0xFFFFFF);
