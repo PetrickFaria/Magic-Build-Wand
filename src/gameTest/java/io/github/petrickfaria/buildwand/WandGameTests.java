@@ -638,8 +638,15 @@ public final class WandGameTests {
                     require(!level.getBlockState(pos).isAir(), "unfilled hollow sphere position " + pos);
                     shell++;
                 }
-                require(shell == 233_970 && level.getBlockState(edge).is(Blocks.STONE),
-                    "all shell positions filled and occupied vertex preserved");
+                require(shell == 235_482 && level.getBlockState(edge).is(Blocks.STONE),
+                    "all shell positions filled and occupied marker preserved");
+                for (Direction face : Direction.values()) {
+                    BlockPos cap = center.relative(face, 150);
+                    Direction tangent = face.getAxis().isVertical() ? Direction.EAST : Direction.UP;
+                    require(level.getBlockState(cap.relative(tangent, 12)).is(Blocks.GLASS)
+                        && level.getBlockState(cap.relative(tangent, 13)).isAir()
+                        && level.getBlockState(cap.relative(face)).isAir(), "flat radius-150 cap on " + face);
+                }
                 require(level.getBlockState(center.above()).isAir(), "hollow sphere interior preserved");
                 select(player, center, edge);
                 require(WandServer.busy(player), "full-sphere scan registered: " + player.lastMessage);
@@ -662,9 +669,11 @@ public final class WandGameTests {
         for (BlockPos pos : stairs) test.setBlock(pos, Blocks.STONE);
         BlockPos disconnected = start.above(4);
         BlockPos otherLayer = start.north();
-        BlockPos obstruction = start.east().south();
+        BlockPos covered = start.west();
+        BlockPos obstruction = covered.south();
         test.setBlock(disconnected, Blocks.STONE);
         test.setBlock(otherLayer, Blocks.STONE);
+        test.setBlock(covered, Blocks.STONE);
         test.setBlock(obstruction, Blocks.DIRT);
 
         settings(player, Operation.PLACE, ShapeMode.AREA);
@@ -673,9 +682,8 @@ public final class WandGameTests {
         test.startSequence()
             .thenWaitUntil(() -> require(!WandServer.busy(player), "placement finished"))
             .thenExecute(() -> {
-                for (BlockPos pos : stairs) {
-                    test.assertBlockPresent(pos.south().equals(obstruction) ? Blocks.DIRT : Blocks.GLASS, pos.south());
-                }
+                for (BlockPos pos : stairs) test.assertBlockPresent(Blocks.GLASS, pos.south());
+                test.assertBlockPresent(Blocks.DIRT, obstruction);
                 test.assertBlockPresent(Blocks.AIR, disconnected.south());
                 settings(player, Operation.REPLACE, ShapeMode.AREA);
                 player.getInventory().offhand.set(0, new ItemStack(Items.OAK_PLANKS));
@@ -684,6 +692,7 @@ public final class WandGameTests {
             .thenWaitUntil(() -> require(!WandServer.busy(player), "replacement finished"))
             .thenExecute(() -> {
                 for (BlockPos pos : stairs) test.assertBlockPresent(Blocks.OAK_PLANKS, pos);
+                test.assertBlockPresent(Blocks.STONE, covered);
                 test.assertBlockPresent(Blocks.STONE, otherLayer);
                 test.assertBlockPresent(Blocks.STONE, disconnected);
                 settings(player, Operation.DESTROY, ShapeMode.AREA);
@@ -694,8 +703,40 @@ public final class WandGameTests {
             .thenExecute(() -> {
                 for (BlockPos pos : stairs) test.assertBlockPresent(Blocks.AIR, pos);
                 test.assertBlockPresent(Blocks.DIRT, obstruction);
+                test.assertBlockPresent(Blocks.STONE, covered);
                 test.assertBlockPresent(Blocks.STONE, otherLayer);
                 test.assertBlockPresent(Blocks.STONE, disconnected);
+            }).thenSucceed();
+    }
+
+    @GameTest(template = "empty", batch = "area-diagonals", timeoutTicks = 150)
+    public static void destroysOnlyTheExposedWallFaceAboveTheFloor(GameTestHelper test) {
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        settings(player, Operation.DESTROY, ShapeMode.AREA);
+        player.getInventory().offhand.set(0, new ItemStack(Items.STONE));
+        BlockPos base = new BlockPos(2, 2, 3);
+        List<BlockPos> wall = List.of(base.above(), base.east().above(2), base.east(2).above());
+        for (BlockPos pos : wall) test.setBlock(pos, Blocks.STONE);
+        for (int x = 0; x < 3; x++) {
+            for (int z = 0; z < 3; z++) test.setBlock(base.east(x).south(z), Blocks.STONE);
+        }
+        click(test, player, wall.get(0), Direction.SOUTH);
+        test.startSequence()
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "wall destruction finished"))
+            .thenExecute(() -> {
+                for (BlockPos pos : wall) test.assertBlockPresent(Blocks.AIR, pos);
+                for (int x = 0; x < 3; x++) {
+                    for (int z = 0; z < 3; z++) test.assertBlockPresent(Blocks.STONE, base.east(x).south(z));
+                }
+                click(test, player, base.south(), Direction.UP);
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "floor destruction finished"))
+            .thenExecute(() -> {
+                for (int x = 0; x < 3; x++) {
+                    for (int z = 0; z < 3; z++) test.assertBlockPresent(Blocks.AIR, base.east(x).south(z));
+                }
+                require(player.getOffhandItem().is(Items.STONE), "offhand filter remained equipped");
             }).thenSucceed();
     }
 
@@ -1006,19 +1047,22 @@ public final class WandGameTests {
                     BlockPos pos = check.next();
                     if (pos != null && level.getBlockState(pos).is(Blocks.GLASS)) placed++;
                 }
-                require(placed == expected - 1, "complete shell except for occupied gold marker");
+                require(expected == 59_010 && placed == expected - 1, "complete shell except for occupied gold marker");
                 for (Direction face : Direction.values()) {
                     BlockPos outer = center.relative(face, 75);
                     require(level.getBlockState(outer).is(face == Direction.SOUTH ? Blocks.GOLD_BLOCK : Blocks.GLASS),
                         "radius 75 is inclusive toward " + face);
                     require(level.getBlockState(center.relative(face, 76)).isAir(), "no growth past radius 75");
+                    Direction tangent = face.getAxis().isVertical() ? Direction.EAST : Direction.UP;
+                    require(level.getBlockState(outer.relative(tangent, 8)).is(Blocks.GLASS)
+                        && level.getBlockState(outer.relative(tangent, 9)).isAir(), "flat radius-75 cap on " + face);
                 }
                 unloadTestChunks(level, chunks);
             }).thenSucceed();
     }
 
     @GameTest(template = "empty", batch = "inclusive-radius")
-    public static void diagonalEndpointUsesItsExactSquaredDistance(GameTestHelper test) {
+    public static void diagonalEndpointUsesItsDistanceWithTheVoxelMargin(GameTestHelper test) {
         var level = test.getLevel();
         BlockPos origin = new BlockPos(0, 120, 0);
         for (ShapeMode mode : new ShapeMode[]{ShapeMode.CIRCLE, ShapeMode.SPHERE, ShapeMode.SQUARE, ShapeMode.CUBE}) {
@@ -1031,17 +1075,52 @@ public final class WandGameTests {
                     var full = new WandSettings(Operation.PLACE, mode, plane, hollow, 1, Extension.FULL);
                     Set<BlockPos> points = geometry(level, origin, hit, full);
                     require(points.contains(delta) && points.contains(delta.multiply(-1)), "inclusive symmetric endpoints " + full);
-                    int edge = Selection.radius(full, delta);
-                    require(!points.contains(new BlockPos(edge + 1, 0, 0)), "no blanket radius increment " + full);
-                    if (mode == ShapeMode.CIRCLE || mode == ShapeMode.SPHERE) {
-                        require(!points.contains(new BlockPos(edge, 0, 0)), "diagonal rounding did not expand the axial radius");
-                    }
+                    boolean rounded = mode == ShapeMode.CIRCLE || mode == ShapeMode.SPHERE;
+                    int edge = rounded ? (int) (Math.sqrt(73) + 0.5) : 8;
+                    Direction axis = plane == 4 ? Direction.SOUTH : Direction.EAST;
+                    require(points.contains(BlockPos.ZERO.relative(axis, edge))
+                        && !points.contains(BlockPos.ZERO.relative(axis, edge + 1)), "exact axial extent " + full);
                     var upper = new WandSettings(Operation.PLACE, mode, plane, hollow, 1, Extension.UPPER);
                     var lower = new WandSettings(Operation.PLACE, mode, plane, hollow, 1, Extension.LOWER);
                     var combined = geometry(level, origin, hit, upper);
                     combined.addAll(geometry(level, origin, hit, lower));
                     require(combined.equals(points), "halves preserve the exact full boundary " + full);
                 }
+            }
+        }
+        test.succeed();
+    }
+
+    @GameTest(template = "empty", batch = "inclusive-radius")
+    public static void roundedShapesHaveSymmetricCapsAndTheSameSolidAndHollowExterior(GameTestHelper test) {
+        var level = test.getLevel();
+        BlockPos origin = new BlockPos(0, 120, 0);
+        for (ShapeMode mode : new ShapeMode[]{ShapeMode.CIRCLE, ShapeMode.SPHERE}) {
+            boolean planar = mode == ShapeMode.CIRCLE;
+            for (int radius : new int[]{1, 2, 3, 7, 16, planar ? 75 : 20}) {
+                BlockPos end = origin.east(radius);
+                var hit = new BlockHitResult(Vec3.atCenterOf(end), Direction.UP, end, false);
+                var filled = new WandSettings(Operation.PLACE, mode, 2, false, 1, Extension.FULL);
+                var hollow = new WandSettings(Operation.PLACE, mode, 2, true, 1, Extension.FULL);
+                Set<BlockPos> solid = geometry(level, origin, hit, filled);
+                Set<BlockPos> shell = geometry(level, origin, hit, hollow);
+                for (int x = -radius - 1; x <= radius + 1; x++) {
+                    for (int y = -radius - 1; y <= radius + 1; y++) {
+                        int depth = planar ? 0 : radius + 1;
+                        for (int z = -depth; z <= depth; z++) {
+                            BlockPos pos = new BlockPos(x, y, z);
+                            boolean expected = x*x + y*y + z*z <= (radius + 0.5) * (radius + 0.5);
+                            require(solid.contains(pos) == expected, "voxel-center margin and symmetry");
+                            boolean boundary = expected && java.util.Arrays.stream(Direction.values())
+                                .filter(face -> !planar || face.getAxis() != Direction.Axis.Z)
+                                .anyMatch(face -> !solid.contains(pos.relative(face)));
+                            require(shell.contains(pos) == boundary, "hollow shape shares the filled boundary");
+                        }
+                    }
+                }
+                int width = (int) Math.sqrt(radius);
+                require(shell.contains(new BlockPos(radius, width, 0)) && shell.contains(new BlockPos(-radius, -width, 0)),
+                    "both caps have connected blocks along the axial plane");
             }
         }
         test.succeed();

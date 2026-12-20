@@ -26,17 +26,17 @@ public final class BuildWand {
     static final RegistryObject<MenuType<WandMenu>> MENU = MENUS.register("wand", () -> IForgeMenuType.create(WandMenu::client));
 
     static {
-        tier("wooden", 25);
-        tier("stone", 50);
-        tier("iron", 100);
-        tier("gold", 250);
-        tier("emerald", 500);
-        tier("diamond", 1000);
-        tier("netherite", 1_000_000);
+        tier("wooden", 25, 0xD8AE82);
+        tier("stone", 50, 0xA5A5A5);
+        tier("iron", 100, 0xD9E2ED);
+        tier("gold", 250, 0xFFD450);
+        tier("emerald", 500, 0x85F5A0);
+        tier("diamond", 1000, 0x89F4FF);
+        tier("netherite", 1_000_000, 0xAEA0BB);
     }
 
-    private static void tier(String name, int capacity) {
-        WANDS.put(name, ITEMS.register(name + "_build_wand", () -> new WandItem(capacity)));
+    private static void tier(String name, int capacity, int outlineColor) {
+        WANDS.put(name, ITEMS.register(name + "_build_wand", () -> new WandItem(capacity, outlineColor)));
     }
 
     public BuildWand() {

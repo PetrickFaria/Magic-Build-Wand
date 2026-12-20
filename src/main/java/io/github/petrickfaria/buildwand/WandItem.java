@@ -26,11 +26,13 @@ import java.util.UUID;
 final class WandItem extends Item {
     final int capacity;
     final int durability;
+    final int outlineColor;
 
-    WandItem(int capacity) {
+    WandItem(int capacity, int outlineColor) {
         super(new Properties().stacksTo(1).tab(CreativeModeTab.TAB_TOOLS));
         this.capacity = capacity;
         this.durability = capacity * 5;
+        this.outlineColor = outlineColor;
     }
 
     static int wear(ItemStack stack) {

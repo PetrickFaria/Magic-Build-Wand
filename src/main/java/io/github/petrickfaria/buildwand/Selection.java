@@ -23,18 +23,68 @@ final class Selection {
         return switch (settings.mode()) {
             case AREA -> new Surface(level, end, hit.getDirection(), place);
             case DIRECTION -> line(hit, facing, place, settings.length()).iterator();
-            case FILL -> new Volume(anchor, Box.between(BlockPos.ZERO, end.subtract(anchor)).clipHeight(level, anchor), settings, 0);
             default -> {
-                long squared = squaredRadius(settings, end.subtract(anchor));
-                int radius = enclosingRadius(squared);
-                Box limits = new Box(-radius, -radius, -radius, radius, radius, radius)
-                    .clipHeight(level, anchor).clipExtension(settings.extension());
+                Footprint footprint = footprint(level, settings, anchor, end);
                 if (settings.mode() == ShapeMode.SPHERE && settings.hollow()) {
-                    yield new HollowSphere(anchor, limits, radius, squared);
+                    yield new HollowSphere(anchor, footprint.bounds, footprint.radius, footprint.limit);
                 }
-                yield new Volume(anchor, limits, settings, squared);
+                yield new Volume(footprint);
             }
         };
+    }
+
+    static Footprint footprint(Level level, WandSettings settings, BlockPos anchor, BlockPos end) {
+        BlockPos delta = end.subtract(anchor);
+        if (settings.mode() == ShapeMode.FILL) {
+            return new Footprint(anchor, Box.between(BlockPos.ZERO, delta).clipHeight(level, anchor), settings, 0, 0);
+        }
+        long limit = voxelLimit(settings, squaredRadius(settings, delta));
+        int radius = (int) Math.sqrt(limit);
+        Box bounds = new Box(-radius, -radius, -radius, radius, radius, radius)
+            .clipHeight(level, anchor).clipExtension(settings.extension());
+        return new Footprint(anchor, bounds, settings, radius, limit);
+    }
+
+    record Footprint(BlockPos origin, Box bounds, WandSettings settings, int radius, long limit) {
+        boolean contains(int x, int y, int z) {
+            x -= origin.getX();
+            y -= origin.getY();
+            z -= origin.getZ();
+            return bounds.contains(x, y, z) && includes(settings, limit, x, y, z);
+        }
+
+        // Solid 3D shapes are convex. Their farthest box corner is sufficient for testing a whole section.
+        boolean containsSection(BlockPos section) {
+            int x = section.getX() - origin.getX(), y = section.getY() - origin.getY(), z = section.getZ() - origin.getZ();
+            if (!bounds.contains(x, y, z) || !bounds.contains(x + 15, y + 15, z + 15)) return false;
+            return switch (settings.mode()) {
+                case FILL -> true;
+                case CUBE -> !settings.hollow();
+                case SPHERE -> !settings.hollow() && norm(farthest(x), farthest(y), farthest(z)) <= limit;
+                default -> false;
+            };
+        }
+
+        boolean intersectsSection(BlockPos section) {
+            int x = section.getX() - origin.getX(), y = section.getY() - origin.getY(), z = section.getZ() - origin.getZ();
+            if (x > bounds.x1 || x + 15 < bounds.x0 || y > bounds.y1 || y + 15 < bounds.y0
+                || z > bounds.z1 || z + 15 < bounds.z0) return false;
+            if (settings.mode() == ShapeMode.SPHERE) {
+                if (norm(nearest(x), nearest(y), nearest(z)) > limit) return false;
+                return !settings.hollow() || norm(farthest(x) + 1, farthest(y), farthest(z)) > limit
+                    || norm(farthest(x), farthest(y) + 1, farthest(z)) > limit
+                    || norm(farthest(x), farthest(y), farthest(z) + 1) > limit;
+            }
+            return true;
+        }
+
+        private static int nearest(int offset) {
+            return Math.max(0, Math.max(offset, -offset - 15));
+        }
+
+        private static int farthest(int offset) {
+            return Math.max(Math.abs(offset), Math.abs(offset + 15));
+        }
     }
 
     static int targetUpperBound(Iterator<BlockPos> positions, WandSettings settings, int limit) {
@@ -82,12 +132,15 @@ final class Selection {
     }
 
     static int radius(WandSettings settings, BlockPos delta) {
-        return enclosingRadius(squaredRadius(settings, delta));
+        return (int) Math.sqrt(voxelLimit(settings, squaredRadius(settings, delta)));
     }
 
-    private static int enclosingRadius(long squared) {
-        int floor = (int) Math.sqrt(squared);
-        return (long) floor * floor < squared ? floor + 1 : floor;
+    static long voxelLimit(WandSettings settings, long squared) {
+        return switch (settings.mode()) {
+            // Squared voxel-center distances are integral. At integer R this is exactly R² + R.
+            case CIRCLE, SPHERE -> squared + (long) (Math.sqrt(squared) + 0.25);
+            default -> squared;
+        };
     }
 
     static long squaredRadius(WandSettings settings, BlockPos delta) {
@@ -119,7 +172,7 @@ final class Selection {
     }
 
     static boolean includes(WandSettings settings, int radius, int x, int y, int z) {
-        return includes(settings, square(radius), x, y, z);
+        return includes(settings, voxelLimit(settings, square(radius)), x, y, z);
     }
 
     private static boolean includes(WandSettings settings, long limit, int x, int y, int z) {
@@ -168,7 +221,11 @@ final class Selection {
 
         @Override public BlockPos next() {
             BlockPos pos = BlockPos.of(queue.dequeueLong());
-            if (level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos) || !level.getBlockState(pos).is(block)) return null;
+            if (level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos) || !level.getWorldBorder().isWithinBounds(pos)) return null;
+            var state = level.getBlockState(pos);
+            BlockPos front = pos.relative(face);
+            if (!state.is(block) || !level.isOutsideBuildHeight(front) && !level.hasChunkAt(front)
+                || !Block.shouldRenderFace(state, level, pos, face, front)) return null;
             for (int[] offset : NEIGHBORS) {
                 int a = offset[0], b = offset[1];
                 long neighbor = switch (face.getAxis()) {
@@ -183,6 +240,10 @@ final class Selection {
     }
 
     private record Box(int x0, int y0, int z0, int x1, int y1, int z1) {
+        boolean contains(int x, int y, int z) {
+            return x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1;
+        }
+
         Box clipExtension(Extension extension) {
             return switch (extension) {
                 case FULL -> this;
@@ -315,12 +376,12 @@ final class Selection {
         private int x, y, z;
         private boolean canSkipRun;
 
-        Volume(BlockPos origin, Box limits, WandSettings settings, long squaredRadius) {
-            this.origin = origin;
-            this.limits = limits;
-            this.settings = settings;
-            this.squaredRadius = squaredRadius;
-            this.radius = enclosingRadius(squaredRadius);
+        Volume(Footprint footprint) {
+            origin = footprint.origin;
+            limits = footprint.bounds;
+            settings = footprint.settings;
+            squaredRadius = footprint.limit;
+            radius = footprint.radius;
             this.end = limits.size() == 0 ? -1 : Math.max(Math.max(-limits.x0, limits.x1),
                 Math.max(Math.max(-limits.y0, limits.y1), Math.max(-limits.z0, limits.z1)));
             if (settings.hollow() && (settings.mode() == ShapeMode.CUBE || settings.mode() == ShapeMode.SQUARE)) {

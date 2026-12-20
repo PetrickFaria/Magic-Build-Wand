@@ -32,7 +32,7 @@ final class PreviewGeometry {
             if (radius >= 4 || radius > 0 && limit < 25) {
                 Vec3 center = Vec3.atCenterOf(first);
                 switch (settings.mode()) {
-                    case SPHERE -> sphere(edges, center, radius, settings.extension());
+                    case SPHERE -> sphere(edges, center, radius + 0.5, settings.extension());
                     case CUBE -> {
                         double size = radius + 0.5;
                         box(edges, center.subtract(size, size, size), center.add(size, size, size), settings.extension());
@@ -53,9 +53,9 @@ final class PreviewGeometry {
         Extension extension = settings.extension();
         double size = radius + 0.5;
         if (settings.mode() == ShapeMode.CIRCLE) {
-            arc(edges, center, u, v, radius, extension);
+            arc(edges, center, u, v, size, extension);
             if (!settings.hollow() && extension != Extension.FULL) {
-                edges.add(new Edge(center.subtract(u.scale(radius)), center.add(u.scale(radius))));
+                edges.add(new Edge(center.subtract(u.scale(size)), center.add(u.scale(size))));
             }
             return;
         }

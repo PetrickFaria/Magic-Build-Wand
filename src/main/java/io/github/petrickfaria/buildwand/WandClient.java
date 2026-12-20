@@ -5,6 +5,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.MenuScreens;
 import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.event.RegisterGuiOverlaysEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
@@ -97,8 +98,11 @@ final class WandClient {
         @SubscribeEvent public static void tick(TickEvent.ClientTickEvent event) {
             if (event.phase == TickEvent.Phase.END) {
                 while (MENU_KEY.consumeClick()) { }
-                WandPreview.tick();
             }
+        }
+
+        @SubscribeEvent public static void logout(ClientPlayerNetworkEvent.LoggingOut event) {
+            WandPreview.reset();
         }
 
         @SubscribeEvent public static void draw(RenderLevelStageEvent event) {

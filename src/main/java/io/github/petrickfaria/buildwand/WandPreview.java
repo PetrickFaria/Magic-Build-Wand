@@ -10,10 +10,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -24,7 +26,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.items.ItemStackHandler;
 
-import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -35,20 +36,39 @@ final class WandPreview {
     private static Scan scan;
     private static Component hint;
 
-    private record Key(Level level, BlockPos pos, BlockPos anchor, Direction face, Direction orientation,
-                       int cursor, int pitch, WandSettings settings, int limit, ItemStack material,
-                       boolean creative, CompoundTag tools, BlockItem filter) {
-        @Override public boolean equals(Object other) {
-            if (!(other instanceof Key k)) return false;
-            return level == k.level && pos.equals(k.pos) && Objects.equals(anchor, k.anchor)
-                && face == k.face && orientation == k.orientation && cursor == k.cursor && pitch == k.pitch
-                && settings.equals(k.settings) && limit == k.limit && creative == k.creative
-                && filter == k.filter && ItemStack.matches(material, k.material) && Objects.equals(tools, k.tools);
+    private record PlacementKey(Direction face, List<Direction> nearest, int half, int rotation) {
+        static PlacementKey of(ItemStack material, BlockHitResult hit, Materials.Orientation orientation) {
+            if (!(material.getItem() instanceof BlockItem block) || block.getClass() == BlockItem.class
+                && block.getBlock().getClass() == Block.class) return null;
+            Vec3 local = hit.getLocation().subtract(Vec3.atCenterOf(hit.getBlockPos()));
+            int half = (local.x > 0 ? 1 : 0) | (local.y > 0 ? 2 : 0) | (local.z > 0 ? 4 : 0);
+            boolean rotates = block.getBlock().getStateDefinition().getProperty("rotation") != null;
+            int rotation = rotates ? Mth.floor(orientation.rotation() / 22.5F + 0.5F) & 15 : 0;
+            return new PlacementKey(hit.getDirection(), List.of(orientation.nearest()), half, rotation);
+        }
+    }
+
+    private record Key(Level level, BlockPos origin, BlockPos end, long radiusLimit, Direction surfaceFace,
+                       BlockPos step, PlacementKey placement, WandSettings settings, int limit,
+                       ItemStack material, boolean creative, CompoundTag tools, BlockItem filter) {
+        boolean matches(Key key) {
+            return canReuse(key) && Objects.equals(placement, key.placement) && sameGeometry(key);
         }
 
-        @Override public int hashCode() {
-            return Objects.hash(level, pos, anchor, face, orientation, cursor, pitch, settings, limit,
-                material.getItem(), material.getTag(), creative, tools, filter);
+        boolean sameGeometry(Key key) {
+            return Objects.equals(end, key.end) && radiusLimit == key.radiusLimit
+                && surfaceFace == key.surfaceFace && Objects.equals(step, key.step);
+        }
+
+        boolean canReuse(Key key) {
+            return level == key.level && Objects.equals(origin, key.origin)
+                && settings.equals(key.settings) && limit == key.limit && creative == key.creative && filter == key.filter
+                && ItemStack.matches(material, key.material) && Objects.equals(tools, key.tools);
+        }
+
+        Key snapshot() {
+            return new Key(level, origin, end, radiusLimit, surfaceFace, step, placement, settings, limit, material,
+                creative, tools == null ? null : tools.copy(), filter);
         }
     }
 
@@ -71,50 +91,56 @@ final class WandPreview {
             && game.level.getWorldBorder().isWithinBounds(pos) && !game.level.getBlockState(pos).isAir() ? hit : null;
     }
 
-    static void tick() {
-        Minecraft game = Minecraft.getInstance();
+    private static void update(Minecraft game, WandItem tier, BlockHitResult target, WandSettings settings,
+                               WandItem.Anchor marker) {
         hint = null;
-        if (game.screen != null || game.player == null || game.player.isSpectator()
-            || !(game.player.getMainHandItem().getItem() instanceof WandItem tier)) {
-            reset();
-            return;
-        }
-        Player player = game.player;
-        ItemStack wand = player.getMainHandItem();
-        WandSettings settings = WandSettings.read(wand);
-        var marker = anchor(player, wand, settings);
         if (settings.mode().twoPoints() && marker == null) {
             reset();
             hint = BuildWand.tr("first");
             return;
         }
-        BlockHitResult target = validTarget(game);
         if (target == null) return;
-        BlockPos origin = marker == null ? null : marker.pos();
-        ItemStack material = settings.operation() == Operation.DESTROY ? ItemStack.EMPTY
+        Player player = game.player;
+        ItemStack wand = player.getMainHandItem();
+        BlockPos origin = marker == null ? target.getBlockPos() : marker.pos();
+        boolean destroy = settings.operation() == Operation.DESTROY;
+        boolean place = settings.operation() == Operation.PLACE;
+        ItemStack material = destroy ? ItemStack.EMPTY
             : Materials.choose(player, player.level.getBlockState(target.getBlockPos()));
-        if (settings.operation() != Operation.DESTROY && material.isEmpty()) hint = BuildWand.tr("invalid_material");
+        if (!destroy && material.isEmpty()) hint = BuildWand.tr("invalid_material");
         int limit = player.isCreative() ? tier.capacity : Math.min(tier.capacity, WandItem.remaining(wand));
         if (limit <= 0) hint = BuildWand.tr("depleted");
-        if (!player.isCreative() && settings.operation() != Operation.DESTROY) {
-            limit = Math.min(limit, Materials.count(player, material));
+        if (!player.isCreative() && !destroy) limit = Math.min(limit, Materials.count(player, material));
+
+        var orientation = Materials.Orientation.capture(player);
+        var mode = settings.mode();
+        BlockPos pos = target.getBlockPos();
+        BlockPos step = null;
+        if (mode == ShapeMode.DIRECTION) {
+            int[] cell = Selection.cell(target, orientation.horizontal());
+            step = Selection.lineStep(target.getDirection(), orientation.horizontal(), place, cell[0], cell[1]);
         }
-        Vec3 local = target.getLocation().subtract(Vec3.atLowerCornerOf(target.getBlockPos()));
-        int cursor = (local.x >= 0.5 ? 1 : 0) | (local.y >= 0.5 ? 2 : 0) | (local.z >= 0.5 ? 4 : 0);
-        if (settings.mode() == ShapeMode.DIRECTION) {
-            int[] cell = Selection.cell(target, player.getDirection());
-            cursor = cursor * 9 + 3 * (cell[0] + 1) + cell[1] + 1;
-        }
-        BlockItem filter = settings.operation() == Operation.DESTROY
-            ? Materials.destructionFilter(player.getOffhandItem()) : null;
-        Key key = new Key(player.level, target.getBlockPos(), origin, target.getDirection(), player.getDirection(),
-            cursor, (int) (player.getXRot() / 15), settings, limit, material, player.isCreative(),
-            wand.hasTag() && settings.operation() != Operation.PLACE ? wand.getTag().getCompound("Tools").copy() : null, filter);
+        long radiusLimit = mode.geometric() ? Selection.voxelLimit(settings, Selection.squaredRadius(settings,
+            pos.subtract(origin))) : 0;
+        Key key = new Key(player.level, origin, mode.geometric() ? null : pos, radiusLimit,
+            mode == ShapeMode.AREA ? target.getDirection() : null, step, PlacementKey.of(material, target, orientation),
+            settings, limit, material, player.isCreative(), !place && wand.hasTag() ? wand.getTag().getCompound("Tools") : null,
+            destroy ? Materials.destructionFilter(player.getOffhandItem()) : null);
         int chunks = game.level.getChunkSource().getLoadedChunksCount();
-        if (scan == null || !key.equals(scan.key) || scan.mesh.changed(512) || scan.done && scan.chunks != chunks
+        boolean changed = scan != null && scan.key.level == key.level && scan.worldChanged();
+        boolean loadedMore = scan != null && scan.done && scan.unknown && scan.chunks != chunks;
+        if (scan == null || !scan.key.matches(key) || changed || loadedMore
             || scan.done && scan.eligible == 0 && player.level.getGameTime() >= scan.startTick + 40) {
-            if (scan != null) scan.mesh.close();
-            scan = new Scan(player, target, key, wand, chunks);
+            PreviewMesh reuse = null;
+            if (scan != null) {
+                if (!changed && mode.twoPoints() && scan.key.canReuse(key)) {
+                    reuse = scan.mesh;
+                    if (!scan.key.sameGeometry(key)) reuse.retain(Selection.footprint(player.level, settings, origin, pos));
+                } else {
+                    scan.mesh.close();
+                }
+            }
+            scan = new Scan(player, target, key.snapshot(), wand, orientation, chunks, reuse);
         }
         scan.advance(player);
         scan.mesh.bake(game);
@@ -127,32 +153,45 @@ final class WandPreview {
         final List<PreviewGeometry.Edge> guide;
         final MaterialPlan plan;
         final PreviewMesh mesh;
+        final boolean recheckPlacement;
         final int chunks;
         final long startTick;
+        private long lastValidation;
         long selected;
         long eligible;
         int processable;
         boolean done;
         boolean unknown;
 
-        Scan(Player player, BlockHitResult target, Key key, ItemStack wand, int chunks) {
+        Scan(Player player, BlockHitResult target, Key key, ItemStack wand, Materials.Orientation orientation,
+             int chunks, PreviewMesh reuse) {
             this.key = key;
             this.target = target;
             this.chunks = chunks;
-            startTick = player.level.getGameTime();
-            BlockPos origin = key.anchor == null ? key.pos : key.anchor;
-            positions = Selection.positions(player.level, key.settings, origin, target, key.orientation);
-            guide = PreviewGeometry.guide(key.settings, origin, key.pos, player.level.getMinBuildHeight(),
+            startTick = lastValidation = player.level.getGameTime();
+            positions = Selection.positions(player.level, key.settings, key.origin, target, orientation.horizontal());
+            guide = PreviewGeometry.guide(key.settings, key.origin, target.getBlockPos(), player.level.getMinBuildHeight(),
                 player.level.getMaxBuildHeight(), key.limit);
-            plan = new MaterialPlan(player, wand, key);
-            mesh = new PreviewMesh(player.level, key.settings.operation(), MODELS, LINES);
+            plan = new MaterialPlan(wand, key, orientation);
+            mesh = reuse == null ? new PreviewMesh(player.level, key.settings.operation(), MODELS, LINES) : reuse;
+            recheckPlacement = reuse != null && key.placement != null;
+        }
+
+        boolean worldChanged() {
+            long tick = key.level.getGameTime();
+            if (tick == lastValidation) return false;
+            lastValidation = tick;
+            return mesh.changed(512, key.surfaceFace, key.origin);
         }
 
         void advance(Player player) {
             if (done) return;
             Level level = player.level;
-            int budget = 8_192;
-            long deadline = System.nanoTime() + 2_500_000;
+            int budget = 65_536;
+            long deadline = System.nanoTime() + 4_000_000;
+            Operation operation = key.settings.operation();
+            boolean place = operation == Operation.PLACE;
+            boolean areaDestroy = operation == Operation.DESTROY && key.settings.mode() == ShapeMode.AREA;
             while (budget-- > 0 && System.nanoTime() < deadline && positions.hasNext()) {
                 BlockPos pos = positions.next();
                 if (pos == null || level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) continue;
@@ -163,7 +202,6 @@ final class WandPreview {
                 }
                 selected++;
                 BlockState current = level.getBlockState(pos);
-                boolean place = key.settings.operation() == Operation.PLACE;
                 if (place != current.isAir() || !Materials.supported(current)
                     || !Materials.matchesDestructionFilter(current, key.filter)) continue;
 
@@ -176,16 +214,22 @@ final class WandPreview {
                     if (!scheduled && Materials.tool(plan.originalTools, current, level, pos) < 0) continue;
                 }
                 BlockState after = null;
-                if (key.settings.operation() != Operation.DESTROY) {
-                    after = Materials.placement(Materials.context(player, pos, target, key.material, plan.orientation), place);
-                    if (after == null || after == current) continue;
+                if (operation != Operation.DESTROY) {
+                    if (!recheckPlacement) after = mesh.placementAt(pos, current);
+                    if (after == null) {
+                        after = Materials.placement(Materials.context(player, pos, target, key.material, plan.orientation), place);
+                    }
+                    if (after == null || after == current) {
+                        if (recheckPlacement) mesh.remove(pos);
+                        continue;
+                    }
                 }
                 eligible++;
                 if (scheduled) {
                     processable++;
                     if (tool >= 0 && current.getDestroySpeed(level, pos) != 0) plan.useTool(tool);
                 }
-                mesh.add(pos, current, after, scheduled);
+                if (!areaDestroy || scheduled) mesh.add(pos, current, after, scheduled);
             }
             done = !positions.hasNext();
         }
@@ -197,8 +241,8 @@ final class WandPreview {
         final ItemStackHandler originalTools;
         final int[] uses = new int[9];
 
-        MaterialPlan(Player player, ItemStack wand, Key key) {
-            orientation = Materials.Orientation.capture(player);
+        MaterialPlan(ItemStack wand, Key key, Materials.Orientation orientation) {
+            this.orientation = orientation;
             tools = WandItem.tools(wand.copy());
             originalTools = key.creative || key.settings.operation() == Operation.PLACE
                 ? tools : WandItem.tools(wand.copy());
@@ -221,7 +265,7 @@ final class WandPreview {
             String pending = scan.done ? "" : "+";
             String possible = scan.processable < scan.key.limit ? pending : "";
             text = BuildWand.tr("preview", scan.selected + pending, scan.processable + possible);
-            if (scan.eligible > scan.processable) {
+            if (scan.eligible > scan.processable && !areaDestroy(scan.key.settings)) {
                 GuiComponent.drawCenteredString(pose, game.font, BuildWand.tr("preview_deferred"),
                     width / 2, height - 86, 0xBDCDFF);
             }
@@ -232,23 +276,20 @@ final class WandPreview {
     static void draw(RenderLevelStageEvent event) {
         Minecraft game = Minecraft.getInstance();
         if (game.player == null || game.player.isSpectator() || game.screen != null || game.options.hideGui
-            || !(game.player.getMainHandItem().getItem() instanceof WandItem)) return;
-        Player player = game.player;
-        ItemStack wand = player.getMainHandItem();
-        WandSettings settings = WandSettings.read(wand);
-        BlockHitResult aim = validTarget(game);
-        var marker = anchor(player, wand, settings);
-        Vec3 camera = event.getCamera().getPosition();
-        boolean showMesh = scan != null && aim != null && scan.key.pos.equals(aim.getBlockPos())
-            && scan.key.face == aim.getDirection() && scan.key.settings.equals(settings)
-            && Objects.equals(scan.key.anchor, marker == null ? null : marker.pos());
-        if (showMesh && settings.mode() == ShapeMode.DIRECTION) {
-            Direction facing = player.getDirection();
-            showMesh = scan.key.orientation == facing
-                && Arrays.equals(Selection.cell(scan.target, facing), Selection.cell(aim, facing));
+            || !(game.player.getMainHandItem().getItem() instanceof WandItem tier)) {
+            reset();
+            return;
         }
+        Player player = game.player;
+        WandSettings settings = WandSettings.read(player.getMainHandItem());
+        BlockHitResult aim = validTarget(game);
+        var marker = anchor(player, player.getMainHandItem(), settings);
+        update(game, tier, aim, settings, marker);
+        boolean showMesh = scan != null && aim != null;
         if (showMesh) scan.mesh.draw(event, (game.options.getEffectiveRenderDistance() + 1) * 16.0);
+        if (areaDestroy(settings)) return;
 
+        Vec3 camera = event.getCamera().getPosition();
         PoseStack pose = event.getPoseStack();
         var buffers = game.renderBuffers().bufferSource();
         VertexConsumer lines = buffers.getBuffer(RenderType.lines());
@@ -261,8 +302,6 @@ final class WandPreview {
             pose.popPose();
         }
         if (aim != null) {
-            BlockPos pos = aim.getBlockPos();
-            if (marker == null || !marker.pos().equals(pos)) outline(pose, lines, player, pos, camera, false);
             if (settings.mode() == ShapeMode.DIRECTION) {
                 pose.pushPose();
                 pose.translate(-camera.x, -camera.y, -camera.z);
@@ -270,19 +309,28 @@ final class WandPreview {
                 pose.popPose();
             }
         }
-        if (marker != null) outline(pose, lines, player, marker.pos(), camera, true);
         buffers.endBatch(RenderType.lines());
+        VertexConsumer markers = buffers.getBuffer(PreviewRenderTypes.MARKERS);
+        if (aim != null && (marker == null || !marker.pos().equals(aim.getBlockPos()))) {
+            outline(pose, markers, player, aim.getBlockPos(), camera, marker == null ? tier.outlineColor : 0xFFFFFF);
+        }
+        if (marker != null) outline(pose, markers, player, marker.pos(), camera, tier.outlineColor);
+        buffers.endBatch(PreviewRenderTypes.MARKERS);
     }
 
-    private static void outline(PoseStack pose, VertexConsumer lines, Player player, BlockPos pos, Vec3 camera, boolean first) {
+    private static boolean areaDestroy(WandSettings settings) {
+        return settings.mode() == ShapeMode.AREA && settings.operation() == Operation.DESTROY;
+    }
+
+    private static void outline(PoseStack pose, VertexConsumer lines, Player player, BlockPos pos, Vec3 camera, int rgb) {
         Level level = player.level;
         var shape = level.hasChunkAt(pos)
             ? level.getBlockState(pos).getShape(level, pos, CollisionContext.of(player)) : Shapes.block();
-        double inset = first ? 0.004 : 0.002;
+        double inset = 0.004;
         pose.pushPose();
         pose.translate(pos.getX() - camera.x - inset, pos.getY() - camera.y - inset, pos.getZ() - camera.z - inset);
         pose.scale((float) (1 + 2 * inset), (float) (1 + 2 * inset), (float) (1 + 2 * inset));
-        drawShape(pose, lines, shape, first ? 1F : 0.12F, first ? 0.84F : 1F, 0.13F);
+        drawShape(pose, lines, shape, (rgb >> 16 & 255) / 255F, (rgb >> 8 & 255) / 255F, (rgb & 255) / 255F);
         pose.popPose();
     }
 
