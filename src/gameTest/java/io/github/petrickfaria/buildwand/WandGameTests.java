@@ -672,7 +672,6 @@ public final class WandGameTests {
 
     @GameTest(structure = "buildwand:empty", environment = "hollow_sphere", maxTicks = 15000)
     public static void radius150HollowSphereResumesAndCompletes(GameTestHelper test) {
-        // The GameTest superflat world leaves the entire sphere above ground at this height.
         var level = test.getLevel();
         var player = new TestPlayer(level);
         player.setGameMode(GameType.CREATIVE);
@@ -691,6 +690,15 @@ public final class WandGameTests {
                 level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
             }
         }
+        // Some GameTest seeds put terrain against the lower cap. Clear the points
+        // expected to stay empty so the assertions measure the shape alone.
+        for (Direction face : Direction.values()) {
+            BlockPos cap = center.relative(face, 150);
+            Direction tangent = face.getAxis().isVertical() ? Direction.EAST : Direction.UP;
+            level.setBlock(cap.relative(tangent, 13), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            level.setBlock(cap.relative(face), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+        level.setBlock(center.above(), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(edge, Blocks.STONE.defaultBlockState());
         select(player, center, edge);
