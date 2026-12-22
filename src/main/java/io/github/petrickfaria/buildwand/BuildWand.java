@@ -1,12 +1,12 @@
 package io.github.petrickfaria.buildwand;
 
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.Item;
-import net.minecraftforge.common.MinecraftForge;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
 import net.minecraftforge.common.extensions.IForgeMenuType;
-import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.minecraftforge.registries.DeferredRegister;
@@ -36,19 +36,26 @@ public final class BuildWand {
     }
 
     private static void tier(String name, int capacity, int legacyCapacity, int outlineColor) {
-        WANDS.put(name, ITEMS.register(name + "_build_wand", () -> new WandItem(capacity, legacyCapacity, outlineColor)));
+        String path = name + "_build_wand";
+        WANDS.put(name, ITEMS.register(path,
+            () -> new WandItem(new Item.Properties().setId(ITEMS.key(path)), capacity, legacyCapacity, outlineColor)));
     }
 
-    public BuildWand() {
-        IEventBus modBus = FMLJavaModLoadingContext.get().getModEventBus();
+    public BuildWand(FMLJavaModLoadingContext context) {
+        var modBus = context.getModBusGroup();
         ITEMS.register(modBus);
         MENUS.register(modBus);
         WandNetwork.register();
-        MinecraftForge.EVENT_BUS.register(WandServer.class);
+        WandServer.register();
+        BuildCreativeModeTabContentsEvent.BUS.addListener(event -> {
+            if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
+                WANDS.values().forEach(wand -> event.accept(wand.get()));
+            }
+        });
     }
 
-    static ResourceLocation id(String path) {
-        return new ResourceLocation(ID, path);
+    static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath(ID, path);
     }
 
     static net.minecraft.network.chat.MutableComponent tr(String key, Object... args) {

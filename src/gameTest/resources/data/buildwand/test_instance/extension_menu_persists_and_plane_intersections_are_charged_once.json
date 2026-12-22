@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:extension",
+  "structure": "buildwand:empty",
+  "function": "buildwand:extension_menu_persists_and_plane_intersections_are_charged_once",
+  "max_ticks": 150
+}

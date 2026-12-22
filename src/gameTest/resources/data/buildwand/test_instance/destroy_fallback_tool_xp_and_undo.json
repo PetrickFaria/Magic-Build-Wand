@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:mining",
+  "structure": "buildwand:empty",
+  "function": "buildwand:destroy_fallback_tool_xp_and_undo",
+  "max_ticks": 100
+}

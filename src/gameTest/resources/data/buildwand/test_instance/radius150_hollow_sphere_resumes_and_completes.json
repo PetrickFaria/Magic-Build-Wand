@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:hollow_sphere",
+  "structure": "buildwand:empty",
+  "function": "buildwand:radius150_hollow_sphere_resumes_and_completes",
+  "max_ticks": 15000
+}

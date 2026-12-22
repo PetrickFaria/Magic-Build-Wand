@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:inclusive_radius",
+  "structure": "buildwand:empty",
+  "function": "buildwand:rounded_shapes_have_symmetric_caps_and_the_same_solid_and_hollow_exterior",
+  "max_ticks": 100
+}

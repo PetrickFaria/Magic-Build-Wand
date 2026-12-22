@@ -1,11 +1,20 @@
+// This is a minimal setup of a Forge mod workspace.
+// For complex examples (including AccessTransformers, Jar-in-Jar, and Mixin), see our examples repository.
+// https://github.com/MinecraftForge/MDKExamples
+
 plugins {
-    id 'net.minecraftforge.gradle' version '6.0.54'
+    id 'java'
+    id 'idea'
+    id 'eclipse'
+    id 'net.minecraftforge.gradle' version '[7.0.17,8)'
 }
 
-version = '1.0.7'
+version = '1.0.7-mc26.4.1-forge68.0.1'
 group = 'io.github.petrickfaria.buildwand'
 base.archivesName = 'MagicBuildWand'
-java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+// Mojang ships Java 25 to end users in 26.1+, so your mod should target Java 25.
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
 sourceSets {
     gameTest {
@@ -14,36 +23,52 @@ sourceSets {
     }
 }
 
+tasks.named('compileGameTestJava', JavaCompile) {
+    // ForgeGradle merges the Java and resource output directories.
+    classpath += files(tasks.named('compileJava', JavaCompile).flatMap { it.destinationDirectory })
+}
+
 minecraft {
-    mappings channel: 'official', version: '1.19.2'
-    copyIdeResources = true
     runs {
         configureEach {
-            workingDirectory project.file('run')
-            property 'forge.enabledGameTestNamespaces', 'buildwand'
-            mods {
-                buildwand { source sourceSets.main }
-            }
+            workingDir = layout.projectDirectory.dir('run')
+
+            systemProperty 'eventbus.api.strictRuntimeChecks', 'true'
         }
-        client {}
-        server { args '--nogui' }
-        gameTestServer {
-            workingDirectory project.file('run-gametest')
-            mods { buildwand { source sourceSets.gameTest } }
+
+        register('client')
+
+        register('server') {
+            args '--nogui'
+        }
+
+        register('gameTestServer') {
+            workingDir = layout.projectDirectory.dir('run-gametest')
+            mods {
+                register('buildwand') {
+                    sources(sourceSets.main, sourceSets.gameTest)
+                }
+            }
         }
     }
 }
 
+repositories {
+    minecraft.mavenizer(it) // In Kotlin, it = this
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+    mavenCentral()
+}
+
 dependencies {
-    minecraft 'net.minecraftforge:forge:1.19.2-43.5.0'
+    implementation minecraft.dependency('net.minecraftforge:forge:26.4.1-68.0.1')
+    annotationProcessor 'net.minecraftforge:eventbus-validator:7.0.6'
 }
 
 tasks.withType(JavaCompile).configureEach {
+    // Use the UTF-8 charset for Java compilation
+    // This is done by default in Java 18+, but this ensures it no matter the Java or Gradle version
     options.encoding = 'UTF-8'
-}
-
-tasks.named('jar') {
-    finalizedBy 'reobfJar'
 }
 
 tasks.register('verifySprites') {

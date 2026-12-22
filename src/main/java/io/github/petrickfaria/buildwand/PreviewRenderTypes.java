@@ -1,44 +1,77 @@
 package io.github.petrickfaria.buildwand;
 
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.VertexFormat;
-import net.minecraft.client.renderer.RenderStateShard;
-import net.minecraft.client.renderer.RenderType;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import net.minecraft.client.renderer.RenderPassLayouts;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.Level;
+import org.joml.Matrix4f;
 
+import java.util.Optional;
 import java.util.OptionalDouble;
 
-abstract class PreviewRenderTypes extends RenderStateShard {
-    static final RenderType GHOSTS = RenderType.create("buildwand_ghosts", DefaultVertexFormat.BLOCK,
-        VertexFormat.Mode.QUADS, 262_144, false, false, RenderType.CompositeState.builder()
-            .setLightmapState(LIGHTMAP)
-            .setShaderState(RENDERTYPE_TRANSLUCENT_MOVING_BLOCK_SHADER)
-            .setTextureState(BLOCK_SHEET_MIPPED)
-            .setTransparencyState(TRANSLUCENT_TRANSPARENCY)
-            .setWriteMaskState(COLOR_WRITE)
-            .createCompositeState(false));
+final class PreviewRenderTypes {
+    static final RenderType GHOSTS = RenderTypes.translucentMovingBlock();
+    static final RenderType DESTRUCTION = RenderTypes.debugQuads();
+    static final RenderType OUTLINES = RenderTypes.linesTranslucentNoDepthWrite();
 
-    static final RenderType DESTRUCTION = RenderType.create("buildwand_destruction", DefaultVertexFormat.POSITION_COLOR,
-        VertexFormat.Mode.QUADS, 262_144, false, false, RenderType.CompositeState.builder()
-            .setShaderState(POSITION_COLOR_SHADER)
-            .setTransparencyState(TRANSLUCENT_TRANSPARENCY)
-            .setWriteMaskState(COLOR_WRITE)
-            .createCompositeState(false));
+    private PreviewRenderTypes() {}
 
-    static final RenderType OUTLINES = lines("buildwand_outlines", DEFAULT_LINE);
-    static final RenderType MARKERS = lines("buildwand_markers", new LineStateShard(OptionalDouble.of(5)));
-
-    private static RenderType lines(String name, LineStateShard width) {
-        return RenderType.create(name, DefaultVertexFormat.POSITION_COLOR_NORMAL, VertexFormat.Mode.LINES,
-            4_096, false, false, RenderType.CompositeState.builder()
-                .setShaderState(RENDERTYPE_LINES_SHADER)
-                .setLineState(width)
-                .setLayeringState(VIEW_OFFSET_Z_LAYERING)
-                .setCullState(NO_CULL)
-                .setWriteMaskState(COLOR_WRITE)
-                .createCompositeState(false));
+    static Buffer upload(BufferBuilder builder, Buffer previous) {
+        try (var mesh = builder.build()) {
+            if (previous != null) previous.close();
+            if (mesh == null) return null;
+            GpuBuffer vertices = RenderSystem.getDevice().createBuffer(() -> "Build Wand preview",
+                GpuBuffer.USAGE_VERTEX, mesh.vertexBuffer());
+            return new Buffer(vertices, mesh.drawState().indexCount());
+        }
     }
 
-    private PreviewRenderTypes() {
-        super("buildwand_preview", () -> {}, () -> {});
+    static RenderPass begin(RenderTarget target, RenderType type, int count) {
+        RenderSystem.getSequentialBuffer(type.primitiveTopology()).getBuffer(count);
+        var color = target.getColorTextureView();
+        var depth = target.getDepthTextureView();
+        var layout = RenderPassLayouts.COLOR_DEPTH;
+        var prepared = type.prepare();
+        var pipeline = prepared.pipelineProvider().apply(null);
+        var compiled = RenderSystem.getCompiledPipeline(pipeline, layout.subpass(0));
+        var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+            () -> "Build Wand preview", layout, color, Optional.empty(), depth, OptionalDouble.empty());
+        try {
+            pass.setPipeline(compiled);
+            RenderSystem.bindDefaultUniforms(pass);
+            for (var texture : prepared.textures()) {
+                pass.setUniform(texture.name(), texture.textureView(), texture.sampler());
+            }
+            return pass;
+        } catch (RuntimeException | Error e) {
+            pass.close();
+            throw e;
+        }
+    }
+
+    static int light(Level level, BlockPos pos) {
+        return level.getBrightness(LightLayer.BLOCK, pos) << 4
+            | level.getBrightness(LightLayer.SKY, pos) << 20;
+    }
+
+    record Buffer(GpuBuffer vertices, int count) implements AutoCloseable {
+        void draw(RenderPass pass, RenderType type, Matrix4f transform) {
+            var indices = RenderSystem.getSequentialBuffer(type.primitiveTopology());
+            pass.setUniform("DynamicTransforms", RenderSystem.getDynamicUniforms().writeTransform(transform));
+            pass.setVertexBuffer(0, vertices.slice());
+            pass.setIndexBuffer(indices.getBuffer(), indices.type());
+            pass.drawIndexed(count, 1, 0, 0, 0);
+        }
+
+        @Override public void close() {
+            vertices.close();
+        }
     }
 }

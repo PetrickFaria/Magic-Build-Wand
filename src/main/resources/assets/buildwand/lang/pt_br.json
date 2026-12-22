@@ -1,6 +1,6 @@
 {
   "buildwand.title": "MagicBuildWand",
-  "buildwand.controls": "MagicBuildWand",
+  "key.category.buildwand.controls": "MagicBuildWand",
   "buildwand.open": "Abrir opções da varinha",
   "buildwand.place": "Colocar",
   "buildwand.destroy": "Destruir",

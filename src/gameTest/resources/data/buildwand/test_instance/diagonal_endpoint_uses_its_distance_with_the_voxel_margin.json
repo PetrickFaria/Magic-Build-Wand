@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:inclusive_radius",
+  "structure": "buildwand:empty",
+  "function": "buildwand:diagonal_endpoint_uses_its_distance_with_the_voxel_margin",
+  "max_ticks": 100
+}

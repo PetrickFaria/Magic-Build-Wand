@@ -1,6 +1,7 @@
 {
   "pack": {
     "description": "MagicBuildWand resources",
-    "pack_format": 9
+    "max_format": 129,
+    "min_format": 129
   }
 }

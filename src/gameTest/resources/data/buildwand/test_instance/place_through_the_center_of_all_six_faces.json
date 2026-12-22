@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:reverse_direction",
+  "structure": "buildwand:empty",
+  "function": "buildwand:place_through_the_center_of_all_six_faces",
+  "max_ticks": 220
+}

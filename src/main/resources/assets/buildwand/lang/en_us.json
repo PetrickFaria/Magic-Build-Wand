@@ -1,6 +1,6 @@
 {
   "buildwand.title": "MagicBuildWand",
-  "buildwand.controls": "MagicBuildWand",
+  "key.category.buildwand.controls": "MagicBuildWand",
   "buildwand.open": "Open wand settings",
   "buildwand.place": "Place",
   "buildwand.destroy": "Destroy",

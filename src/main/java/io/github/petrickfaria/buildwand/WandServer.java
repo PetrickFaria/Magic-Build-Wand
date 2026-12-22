@@ -6,22 +6,23 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.resources.RegistryOps;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
-import net.minecraft.world.level.GameRules;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraftforge.common.ForgeHooks;
-import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.util.BlockSnapshot;
 import net.minecraftforge.event.ForgeEventFactory;
 import net.minecraftforge.event.TickEvent;
@@ -30,9 +31,8 @@ import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
-import net.minecraftforge.eventbus.api.Event;
-import net.minecraftforge.eventbus.api.EventPriority;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.eventbus.api.listener.Priority;
+import net.minecraftforge.common.util.Result;
 import net.minecraftforge.items.ItemStackHandler;
 
 import java.util.ArrayList;
@@ -55,10 +55,23 @@ final class WandServer {
 
     private WandServer() {}
 
+    static void register() {
+        PlayerInteractEvent.RightClickBlock.BUS.addListener(Priority.LOWEST, WandServer::rightClick);
+        TickEvent.ServerTickEvent.Post.BUS.addListener(WandServer::tick);
+        PlayerEvent.PlayerChangedDimensionEvent.BUS.addListener(WandServer::dimensionChanged);
+        PlayerEvent.Clone.BUS.addListener(WandServer::respawned);
+        PlayerEvent.PlayerLoggedOutEvent.BUS.addListener(WandServer::logout);
+        ServerStoppedEvent.BUS.addListener(WandServer::stopped);
+        BlockEvent.BreakEvent.BUS.addListener(Priority.LOWEST, WandServer::externalBreak);
+        BlockEvent.EntityPlaceEvent.BUS.addListener(Priority.LOWEST, WandServer::externalPlace);
+        BlockEvent.EntityMultiPlaceEvent.BUS.addListener(Priority.LOWEST, WandServer::externalPlace);
+        ExplosionEvent.Detonate.BUS.addListener(Priority.LOWEST, WandServer::explosion);
+    }
+
     static void cancelSelection(ServerPlayer player) {
         ItemStack wand = player.getMainHandItem();
         if (wand.getItem() instanceof WandItem && canBuild(player) && player.containerMenu == player.inventoryMenu
-            && WandSettings.read(wand).mode().twoPoints() && WandItem.Anchor.get(wand, player.level) != null) {
+            && WandSettings.read(wand).mode().twoPoints() && WandItem.Anchor.get(wand, player.level()) != null) {
             WandItem.Anchor.clear(wand);
             say(player, "selection_cancelled");
         }
@@ -78,7 +91,7 @@ final class WandServer {
             return;
         }
         WandSettings settings = WandSettings.read(wand);
-        ServerLevel level = player.getLevel();
+        ServerLevel level = player.level();
         WandItem.Anchor anchor = WandItem.Anchor.get(wand, level);
         if (anchor != null && !anchor.valid(level)) {
             WandItem.Anchor.clear(wand);
@@ -103,7 +116,7 @@ final class WandServer {
     }
 
     private static boolean reachable(ServerPlayer player, BlockPos pos) {
-        return player.getLevel().hasChunkAt(pos) && player.canInteractWith(pos, 1.0);
+        return player.level().hasChunkAt(pos) && player.isWithinBlockInteractionRange(pos, 1.0);
     }
 
     private static boolean canBuild(ServerPlayer player) {
@@ -112,7 +125,7 @@ final class WandServer {
     }
 
     static boolean available(ServerPlayer player, BlockPos pos) {
-        ServerLevel level = player.getLevel();
+        ServerLevel level = player.level();
         return !level.isOutsideBuildHeight(pos) && level.getWorldBorder().isWithinBounds(pos)
             && level.hasChunkAt(pos) && level.mayInteract(player, pos);
     }
@@ -165,7 +178,7 @@ final class WandServer {
         UUID id = player.getUUID();
         if (!canQueue(player)) return;
         History history = HISTORY.get(id);
-        if (history == null || history.level != player.level || history.creative != player.isCreative() || !canBuild(player)) {
+        if (history == null || history.level != player.level() || history.creative != player.isCreative() || !canBuild(player)) {
             say(player, "undo_empty");
             return;
         }
@@ -173,16 +186,14 @@ final class WandServer {
         enqueue(new Undo(player, history));
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void rightClick(PlayerInteractEvent.RightClickBlock event) {
         if (event.getHand() == InteractionHand.MAIN_HAND && event.getItemStack().getItem() instanceof WandItem) {
-            event.setUseBlock(Event.Result.DENY);
+            event.setUseBlock(Result.DENY);
         }
     }
 
-    @SubscribeEvent
-    public static void tick(TickEvent.ServerTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || ACTIVE.isEmpty()) return;
+    public static void tick(TickEvent.ServerTickEvent.Post event) {
+        if (ACTIVE.isEmpty()) return;
         long deadline = System.nanoTime() + TICK_BUDGET_NS;
         int count = ACTIVE.size();
         for (int i = 0; i < count && !ACTIVE.isEmpty() && System.nanoTime() < deadline; i++) {
@@ -206,12 +217,10 @@ final class WandServer {
         }
     }
 
-    @SubscribeEvent
     public static void dimensionChanged(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) clearSelections(player);
     }
 
-    @SubscribeEvent
     public static void respawned(PlayerEvent.Clone event) {
         if (event.isWasDeath() && event.getEntity() instanceof ServerPlayer player) clearSelections(player);
     }
@@ -226,7 +235,6 @@ final class WandServer {
         if (carried.getItem() instanceof WandItem) WandItem.Anchor.clear(carried);
     }
 
-    @SubscribeEvent
     public static void logout(PlayerEvent.PlayerLoggedOutEvent event) {
         UUID id = event.getEntity().getUUID();
         Work job = ACTIVE.remove(id);
@@ -234,18 +242,15 @@ final class WandServer {
         HISTORY.remove(id);
     }
 
-    @SubscribeEvent
     public static void stopped(ServerStoppedEvent event) {
         ACTIVE.clear();
         HISTORY.clear();
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void externalBreak(BlockEvent.BreakEvent event) {
         if (!POSTING_EVENT.get()) invalidate(event.getLevel(), event.getPos(), null);
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void externalPlace(BlockEvent.EntityPlaceEvent event) {
         if (POSTING_EVENT.get()) return;
         if (event instanceof BlockEvent.EntityMultiPlaceEvent multi) {
@@ -253,7 +258,6 @@ final class WandServer {
         } else invalidate(event.getLevel(), event.getPos(), null);
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void explosion(ExplosionEvent.Detonate event) {
         for (BlockPos pos : event.getAffectedBlocks()) invalidate(event.getLevel(), pos, null);
     }
@@ -269,7 +273,7 @@ final class WandServer {
     }
 
     private static void say(ServerPlayer player, String key, Object... args) {
-        player.displayClientMessage(BuildWand.tr(key, args), true);
+        player.sendOverlayMessage(BuildWand.tr(key, args));
     }
 
     enum Stop {
@@ -303,29 +307,29 @@ final class WandServer {
         Work(ServerPlayer player, History history) {
             this.player = player;
             this.history = history;
-            lastWorldTick = history.level.getGameTime();
+            lastWorldTick = history.level.getLevelData().getGameTime();
         }
 
         boolean nextWorldTick() {
-            long now = history.level.getGameTime();
+            long now = history.level.getLevelData().getGameTime();
             if (now == lastWorldTick) return false;
             lastWorldTick = now;
             return true;
         }
 
         boolean valid() {
-            return player.getLevel() == history.level && canBuild(player) && history.creative == player.isCreative();
+            return player.level() == history.level && canBuild(player) && history.creative == player.isCreative();
         }
 
         void reportProgress() {
             Progress status = progress();
             say(player, status.undo ? "progress_undo" : "progress_build",
                 status.processed, status.target, status.percentage());
-            nextReport = history.level.getGameTime() + 20;
+            nextReport = history.level.getLevelData().getGameTime() + 20;
         }
 
         void tickProgress() {
-            if (history.level.getGameTime() >= nextReport) reportProgress();
+            if (history.level.getLevelData().getGameTime() >= nextReport) reportProgress();
         }
 
         abstract Progress progress();
@@ -354,7 +358,7 @@ final class WandServer {
 
         Build(ServerPlayer player, ItemStack wand, int capacity, WandSettings settings, ItemStack material,
               BlockHitResult hit, Iterator<BlockPos> positions) {
-            super(player, new History(player.getLevel(), player.isCreative(), material));
+            super(player, new History(player.level(), player.isCreative(), material));
             this.originalWand = wand;
             this.capacity = capacity;
             this.settings = settings;
@@ -401,7 +405,7 @@ final class WandServer {
             ItemStack wand = findWand();
             if (wand.isEmpty()) return Stop.WAND_UNAVAILABLE;
             ItemStackHandler tools = player.containerMenu instanceof WandMenu menu && menu.wand() == wand
-                ? menu.tools() : WandItem.tools(wand);
+                ? menu.tools() : WandItem.tools(wand, player.level().registryAccess());
             ItemStack source = ItemStack.EMPTY;
             int successes = 0;
             for (int probes = 0; probes < maxProbes && successes < maxBlocks && System.nanoTime() < deadline; probes++) {
@@ -477,9 +481,9 @@ final class WandServer {
 
             int xp = destroy ? breakEvent(player, pos, tool, before) : 0;
             if (xp < 0 || level.getBlockState(pos) != before) return false;
-            if (history.creative || !level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS)) xp = 0;
+            if (history.creative || !level.getGameRules().get(GameRules.BLOCK_DROPS)) xp = 0;
             int undoXp = xp;
-            List<ItemStack> loot = destroy && !history.creative && level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS)
+            List<ItemStack> loot = destroy && !history.creative && level.getGameRules().get(GameRules.BLOCK_DROPS)
                 ? Materials.totals(Block.getDrops(before, level, pos, null, player, tool)) : List.of();
             if (place && !history.creative && !Materials.matches(source, material)) return false;
             if (!changeBlock(player, pos, before, context, Blocks.AIR.defaultBlockState(), hit.getDirection(),
@@ -501,12 +505,12 @@ final class WandServer {
             ItemStack used = tool.copy();
             used.mineBlock(history.level, before, pos, player);
             if (!used.isEmpty() && used.isDamaged() && xp > 0
-                && EnchantmentHelper.getItemEnchantmentLevel(Enchantments.MENDING, used) > 0) {
-                float ratio = used.getXpRepairRatio();
-                if (ratio > 0) {
-                    int repairs = Math.min(used.getDamageValue(), (int) (xp * ratio));
+                && Materials.enchantment(history.level, Enchantments.MENDING, used) > 0) {
+                int potential = EnchantmentHelper.modifyDurabilityToRepairFromXp(history.level, used, xp);
+                if (potential > 0) {
+                    int repairs = Math.min(used.getDamageValue(), potential);
                     used.setDamageValue(used.getDamageValue() - repairs);
-                    xp -= Math.min(xp, (int) Math.ceil(repairs / ratio));
+                    xp -= (int) (((long) repairs * xp + potential - 1) / potential);
                 }
             }
             tools.setStackInSlot(slot, used);
@@ -521,7 +525,7 @@ final class WandServer {
             }
             String key = stop == Stop.COMPLETE && processed == 0 ? "nothing" : stop.message;
             say(player, key, processed);
-            if (player.containerMenu instanceof WandMenu) player.displayClientMessage(BuildWand.tr(key, processed), false);
+            if (player.containerMenu instanceof WandMenu) player.sendSystemMessage(BuildWand.tr(key, processed));
         }
     }
 
@@ -589,9 +593,9 @@ final class WandServer {
     }
 
     private static int breakEvent(ServerPlayer player, BlockPos pos, ItemStack tool, BlockState before) {
-        ServerLevel level = player.getLevel();
+        ServerLevel level = player.level();
         if (level.getBlockState(pos) != before) return -1;
-        int selected = player.getInventory().selected;
+        int selected = player.getInventory().getSelectedSlot();
         ItemStack hand = player.getInventory().getItem(selected);
         player.getInventory().setItem(selected, tool.copy());
         POSTING_EVENT.set(true);
@@ -606,7 +610,7 @@ final class WandServer {
     private static boolean changeBlock(ServerPlayer player, BlockPos pos, BlockState before,
                                        net.minecraft.world.item.context.BlockPlaceContext context,
                                        BlockState target, Direction face, BlockState ignoreMobsFor) {
-        ServerLevel level = player.getLevel();
+        ServerLevel level = player.level();
         if (level.captureBlockSnapshots || level.restoringBlockSnapshots || level.getBlockState(pos) != before) return false;
         if (context == null && target == before) return false;
         List<BlockSnapshot> changes = level.capturedBlockSnapshots;
@@ -667,7 +671,7 @@ final class WandServer {
         final IntArrayList dropTable = new IntArrayList();
         final Long2IntOpenHashMap index = new Long2IntOpenHashMap();
         final List<List<ItemStack>> loot = new ArrayList<>();
-        final Map<List<CompoundTag>, Integer> palette = new HashMap<>();
+        final Map<List<Tag>, Integer> palette = new HashMap<>();
 
         History(ServerLevel level, boolean creative, ItemStack material) {
             this.level = level;
@@ -678,7 +682,8 @@ final class WandServer {
 
         void add(BlockPos pos, BlockState old, BlockState current, List<ItemStack> drops, int experience) {
             if (old == current) return;
-            List<CompoundTag> encoded = drops.stream().map(stack -> stack.save(new CompoundTag())).toList();
+            var ops = RegistryOps.create(NbtOps.INSTANCE, level.registryAccess());
+            List<Tag> encoded = drops.stream().map(stack -> ItemStack.CODEC.encodeStart(ops, stack).getOrThrow()).toList();
             int bundle = palette.getOrDefault(encoded, -1);
             if (bundle < 0) {
                 // Bound the retained data from mods that generate uniquely tagged loot.

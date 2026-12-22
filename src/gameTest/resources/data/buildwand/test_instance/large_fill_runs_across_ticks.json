@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:load",
+  "structure": "buildwand:empty",
+  "function": "buildwand:large_fill_runs_across_ticks",
+  "max_ticks": 220
+}

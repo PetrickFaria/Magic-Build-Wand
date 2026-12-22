@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:inclusive_radius",
+  "structure": "buildwand:empty",
+  "function": "buildwand:radius75_build_reaches_both_ends_and_preserves_the_clicked_block",
+  "max_ticks": 5000
+}

@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:protection",
+  "structure": "buildwand:empty",
+  "function": "buildwand:event_exception_releases_pending_work",
+  "max_ticks": 100
+}

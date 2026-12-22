@@ -5,7 +5,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
@@ -35,7 +35,7 @@ final class WandMenu extends AbstractContainerMenu {
         this.held = held;
         this.server = server;
         original = inventory.getItem(held);
-        tools = server ? WandItem.tools(original) : new ItemStackHandler(TOOL_COUNT);
+        tools = server ? WandItem.tools(original, inventory.player.level().registryAccess()) : new ItemStackHandler(TOOL_COUNT);
         for (int i = 0; i < TOOL_COUNT; i++) {
             addSlot(new SlotItemHandler(tools, i, WandLayout.slotLeft(i) + 3, WandLayout.TOOL_Y + 3) {
                 @Override public boolean mayPlace(ItemStack stack) {
@@ -46,7 +46,7 @@ final class WandMenu extends AbstractContainerMenu {
         }
         for (int i = 0; i < Inventory.getSelectionSize(); i++) {
             int index = i;
-            addSlot(new Slot(inventory, i, WandLayout.slotLeft(i) + 3, WandLayout.HOTBAR_Y + 3) {
+            addSlot(new Slot(inventory, i, WandLayout.slotLeft(i) + 3, WandLayout.HOTBAR_Y + 3, Slot.Section.HOTBAR) {
                 @Override public boolean mayPlace(ItemStack stack) { return index != held; }
                 @Override public boolean mayPickup(Player player) { return index != held; }
             });
@@ -104,13 +104,13 @@ final class WandMenu extends AbstractContainerMenu {
 
     @Override public boolean stillValid(Player player) {
         ItemStack stack = inventory.getItem(held);
-        return player.isAlive() && inventory.selected == held && stack.getItem() instanceof WandItem
+        return player.isAlive() && inventory.getSelectedSlot() == held && stack.getItem() instanceof WandItem
             && (!server || stack == original);
     }
 
-    @Override public void clicked(int slot, int button, ClickType click, Player player) {
-        if (!stillValid(player) || slot == HOTBAR_START + held || (click == ClickType.SWAP && button == held)) return;
-        if (wandInUse() && (slot >= 0 && slot < TOOL_COUNT || click == ClickType.QUICK_MOVE || click == ClickType.PICKUP_ALL)) return;
+    @Override public void clicked(int slot, int button, ContainerInput click, Player player) {
+        if (!stillValid(player) || slot == HOTBAR_START + held || (click == ContainerInput.SWAP && button == held)) return;
+        if (wandInUse() && (slot >= 0 && slot < TOOL_COUNT || click == ContainerInput.QUICK_MOVE || click == ContainerInput.PICKUP_ALL)) return;
         super.clicked(slot, button, click, player);
     }
 

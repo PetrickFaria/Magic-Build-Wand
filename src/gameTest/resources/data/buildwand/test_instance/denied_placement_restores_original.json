@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:protection",
+  "structure": "buildwand:empty",
+  "function": "buildwand:denied_placement_restores_original",
+  "max_ticks": 100
+}

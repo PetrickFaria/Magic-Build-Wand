@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:general",
+  "structure": "buildwand:empty",
+  "function": "buildwand:replace_break_loot_and_restricted_undo",
+  "max_ticks": 100
+}

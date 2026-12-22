@@ -108,15 +108,15 @@ final class Selection {
     }
 
     static BlockPos lineStep(Direction face, Direction facing, boolean place, int column, int row) {
-        Vec3 normal = Vec3.atLowerCornerOf(face.getNormal());
+        Vec3 normal = Vec3.atLowerCornerOf(face.getUnitVec3i());
         Vec3 up = up(face, facing);
         Vec3 step = normal.scale(place && (column != 0 || row != 0) ? 1 : -1)
             .add(up.cross(normal).scale(column)).add(up.scale(row));
-        return new BlockPos(step.x, step.y, step.z);
+        return BlockPos.containing(step.x, step.y, step.z);
     }
 
     static int[] cell(BlockHitResult hit, Direction facing) {
-        Vec3 normal = Vec3.atLowerCornerOf(hit.getDirection().getNormal());
+        Vec3 normal = Vec3.atLowerCornerOf(hit.getDirection().getUnitVec3i());
         Vec3 up = up(hit.getDirection(), facing);
         Vec3 right = up.cross(normal);
         Vec3 local = hit.getLocation().subtract(Vec3.atCenterOf(hit.getBlockPos()));
@@ -124,7 +124,7 @@ final class Selection {
     }
 
     static Vec3 up(Direction face, Direction facing) {
-        return face.getAxis().isVertical() ? Vec3.atLowerCornerOf(facing.getNormal()) : new Vec3(0, 1, 0);
+        return face.getAxis().isVertical() ? Vec3.atLowerCornerOf(facing.getUnitVec3i()) : new Vec3(0, 1, 0);
     }
 
     private static int third(double coordinate) {
@@ -225,7 +225,7 @@ final class Selection {
             var state = level.getBlockState(pos);
             BlockPos front = pos.relative(face);
             if (!state.is(block) || !level.isOutsideBuildHeight(front) && !level.hasChunkAt(front)
-                || !Block.shouldRenderFace(state, level, pos, face, front)) return null;
+                || !Block.shouldRenderFace(state, level.getBlockState(front), face)) return null;
             for (int[] offset : NEIGHBORS) {
                 int a = offset[0], b = offset[1];
                 long neighbor = switch (face.getAxis()) {
@@ -253,8 +253,8 @@ final class Selection {
         }
 
         Box clipHeight(Level level, BlockPos origin) {
-            return new Box(x0, Math.max(y0, level.getMinBuildHeight() - origin.getY()), z0,
-                x1, Math.min(y1, level.getMaxBuildHeight() - 1 - origin.getY()), z1);
+            return new Box(x0, Math.max(y0, level.getMinY() - origin.getY()), z0,
+                x1, Math.min(y1, level.getMaxY() - origin.getY()), z1);
         }
 
         long size() {

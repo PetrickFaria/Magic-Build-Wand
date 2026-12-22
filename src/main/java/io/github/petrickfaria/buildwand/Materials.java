@@ -2,8 +2,11 @@ package io.github.petrickfaria.buildwand;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Mob;
@@ -25,8 +28,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
-import net.minecraftforge.common.ToolActions;
-import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
+import net.minecraft.tags.ItemTags;
 import net.minecraftforge.items.ItemStackHandler;
 
 import java.lang.reflect.InvocationTargetException;
@@ -36,8 +38,17 @@ import java.util.List;
 import java.util.function.Supplier;
 
 final class Materials {
-    private static final Method PLACEMENT = ObfuscationReflectionHelper.findMethod(
-        BlockItem.class, "m_5965_", BlockPlaceContext.class);
+    private static final Method PLACEMENT = placementMethod();
+
+    private static Method placementMethod() {
+        try {
+            Method method = BlockItem.class.getDeclaredMethod("getPlacementState", BlockPlaceContext.class);
+            method.setAccessible(true);
+            return method;
+        } catch (NoSuchMethodException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     private Materials() {}
 
@@ -65,7 +76,7 @@ final class Materials {
     }
 
     static boolean matches(ItemStack stack, ItemStack template) {
-        return !stack.isEmpty() && ItemStack.isSameItemSameTags(stack, template);
+        return !stack.isEmpty() && ItemStack.isSameItemSameComponents(stack, template);
     }
 
     static int count(Player player, ItemStack template) {
@@ -80,7 +91,7 @@ final class Materials {
 
     static ItemStack source(Player player, ItemStack template) {
         if (matches(player.getOffhandItem(), template)) return player.getOffhandItem();
-        for (ItemStack stack : player.getInventory().items) {
+        for (ItemStack stack : player.getInventory().getNonEquipmentItems()) {
             if (matches(stack, template)) return stack;
         }
         return ItemStack.EMPTY;
@@ -105,7 +116,7 @@ final class Materials {
     static void give(ServerPlayer player, ItemStack stack) {
         ItemStack remainder = stack.copy();
         player.getInventory().add(remainder);
-        if (!remainder.isEmpty()) player.drop(remainder, false, true);
+        if (!remainder.isEmpty()) player.drop(remainder, false, Prediction.SERVER_ONLY);
     }
 
     static List<ItemStack> totals(List<ItemStack> stacks) {
@@ -132,11 +143,11 @@ final class Materials {
         for (int slot = 0; slot < tools.getSlots(); slot++) {
             ItemStack candidate = tools.getStackInSlot(slot);
             if (!WandItem.accepts(candidate) || (state.requiresCorrectToolForDrops() && !candidate.isCorrectToolForDrops(state))) continue;
-            if (state.is(BlockTags.MINEABLE_WITH_PICKAXE) && !candidate.canPerformAction(ToolActions.PICKAXE_DIG)) continue;
-            if (state.is(BlockTags.MINEABLE_WITH_AXE) && !candidate.canPerformAction(ToolActions.AXE_DIG)) continue;
-            if (state.is(BlockTags.MINEABLE_WITH_SHOVEL) && !candidate.canPerformAction(ToolActions.SHOVEL_DIG)) continue;
+            if (state.is(BlockTags.MINEABLE_WITH_PICKAXE) && !candidate.is(ItemTags.PICKAXES)) continue;
+            if (state.is(BlockTags.MINEABLE_WITH_AXE) && !candidate.is(ItemTags.AXES)) continue;
+            if (state.is(BlockTags.MINEABLE_WITH_SHOVEL) && !candidate.is(ItemTags.SHOVELS)) continue;
             float effectiveSpeed = candidate.getDestroySpeed(state);
-            int efficiency = EnchantmentHelper.getItemEnchantmentLevel(Enchantments.BLOCK_EFFICIENCY, candidate);
+            int efficiency = enchantment(level, Enchantments.EFFICIENCY, candidate);
             if (effectiveSpeed > 1 && efficiency > 0) effectiveSpeed += efficiency * efficiency + 1;
             if (effectiveSpeed > speed) {
                 speed = effectiveSpeed;
@@ -144,6 +155,10 @@ final class Materials {
             }
         }
         return selected;
+    }
+
+    static int enchantment(Level level, ResourceKey<Enchantment> key, ItemStack stack) {
+        return EnchantmentHelper.getItemEnchantmentLevel(level.registryAccess().getOrThrow(key), stack);
     }
 
     record Orientation(Direction horizontal, Direction[] nearest, Direction vertical, float rotation) {
@@ -159,11 +174,11 @@ final class Materials {
 
     static BlockPlaceContext context(Player player, BlockPos pos, BlockHitResult aim, ItemStack material, Orientation orientation) {
         Direction face = aim.getDirection();
-        Vec3 unit = Vec3.atLowerCornerOf(face.getNormal());
+        Vec3 unit = Vec3.atLowerCornerOf(face.getUnitVec3i());
         Vec3 local = aim.getLocation().subtract(Vec3.atCenterOf(aim.getBlockPos()));
         Vec3 location = Vec3.atCenterOf(pos).add(local).subtract(unit);
         var hit = new BlockHitResult(location, face, pos, false);
-        return new BlockPlaceContext(player.level, player, InteractionHand.OFF_HAND, material, hit) {
+        return new BlockPlaceContext(player.level(), player, InteractionHand.OFF_HAND, material, hit) {
             @Override public BlockPos getClickedPos() { return pos; }
             @Override public boolean canPlace() { return true; }
             @Override public boolean replacingClickedOnBlock() { return true; }

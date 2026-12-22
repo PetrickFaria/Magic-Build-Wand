@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:sphere",
+  "structure": "buildwand:empty",
+  "function": "buildwand:radius125_sphere_cancel_and_undo",
+  "max_ticks": 600
+}

@@ -27,27 +27,27 @@ enum Extension {
 
 record WandSettings(Operation operation, ShapeMode mode, int planes, boolean hollow, int length, Extension extension) {
     static WandSettings read(ItemStack stack) {
-        CompoundTag tag = stack.getTag();
-        if (tag == null) tag = new CompoundTag();
-        int planes = tag.getInt("Planes") & 7;
+        CompoundTag tag = WandItem.data(stack);
+        int planes = tag.getIntOr("Planes", 0) & 7;
         return new WandSettings(
-            Operation.values()[Math.floorMod(tag.getInt("Operation"), Operation.values().length)],
-            ShapeMode.values()[Math.floorMod(tag.getInt("Mode"), ShapeMode.values().length)],
-            planes == 0 ? 1 : planes, tag.getBoolean("Hollow"),
-            Math.max(1, Math.min(25, tag.getInt("Length"))),
-            Extension.values()[Math.floorMod(tag.getInt("Extension"), Extension.values().length)]);
+            Operation.values()[Math.floorMod(tag.getIntOr("Operation", 0), Operation.values().length)],
+            ShapeMode.values()[Math.floorMod(tag.getIntOr("Mode", 0), ShapeMode.values().length)],
+            planes == 0 ? 1 : planes, tag.getBooleanOr("Hollow", false),
+            Math.max(1, Math.min(25, tag.getIntOr("Length", 0))),
+            Extension.values()[Math.floorMod(tag.getIntOr("Extension", 0), Extension.values().length)]);
     }
 
     void write(ItemStack stack) {
-        CompoundTag tag = stack.getOrCreateTag();
-        if (tag.getInt("Mode") != mode.ordinal() || tag.getInt("Operation") != operation.ordinal()) {
-            tag.remove("Anchor");
-        }
-        tag.putInt("Operation", operation.ordinal());
-        tag.putInt("Mode", mode.ordinal());
-        tag.putInt("Planes", planes);
-        tag.putBoolean("Hollow", hollow);
-        tag.putInt("Length", length);
-        tag.putInt("Extension", extension.ordinal());
+        WandItem.updateData(stack, tag -> {
+            if (tag.getIntOr("Mode", 0) != mode.ordinal() || tag.getIntOr("Operation", 0) != operation.ordinal()) {
+                tag.remove("Anchor");
+            }
+            tag.putInt("Operation", operation.ordinal());
+            tag.putInt("Mode", mode.ordinal());
+            tag.putInt("Planes", planes);
+            tag.putBoolean("Hollow", hollow);
+            tag.putInt("Length", length);
+            tag.putInt("Extension", extension.ordinal());
+        });
     }
 }

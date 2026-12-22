@@ -3,15 +3,19 @@ package io.github.petrickfaria.buildwand;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.Registry;
-import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.item.crafting.ShapedRecipe;
+import net.minecraftforge.gametest.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
@@ -20,13 +24,22 @@ import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
-import net.minecraftforge.common.util.FakePlayer;
-import net.minecraftforge.gametest.GameTestHolder;
-import net.minecraftforge.gametest.PrefixGameTestTemplate;
+import io.netty.channel.embedded.EmbeddedChannel;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.level.ClientInformation;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraftforge.gametest.GameTestNamespace;
+import net.minecraftforge.gametest.GameTestDontPrefix;
+import net.minecraftforge.gametest.ForgeGameTestHooks;
+import net.minecraftforge.registries.RegisterEvent;
+import net.minecraftforge.eventbus.api.listener.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -34,31 +47,51 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
-import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.level.BlockEvent;
 
-@GameTestHolder(BuildWand.ID)
-@PrefixGameTestTemplate(false)
+@Mod.EventBusSubscriber(modid = BuildWand.ID)
+@GameTestNamespace(BuildWand.ID)
+@GameTestDontPrefix
 public final class WandGameTests {
     private static final BlockPos BASE = new BlockPos(3, 1, 3);
     private static final BlockPos TARGET = BASE.above();
 
+    @SubscribeEvent
+    public static void registerTests(RegisterEvent event) {
+        event.register(Registries.TEST_FUNCTION, registry ->
+            ForgeGameTestHooks.gatherTests(WandGameTests.class, null)
+                .forEach((id, test) -> registry.register(id, test.consumer())));
+    }
+
     private static void require(boolean condition, String message) {
-        if (!condition) throw new GameTestAssertException(message);
+        if (!condition) throw new GameTestAssertException(Component.literal(message), 0);
     }
 
     private static ItemStack wand(String tier) {
         return new ItemStack(BuildWand.WANDS.get(tier).get());
     }
 
-    private static final class TestPlayer extends FakePlayer {
+    private static ItemStack reload(GameTestHelper test, ItemStack stack) {
+        var ops = RegistryOps.create(NbtOps.INSTANCE, test.getLevel().registryAccess());
+        return ItemStack.CODEC.parse(ops, ItemStack.CODEC.encodeStart(ops, stack).getOrThrow()).getOrThrow();
+    }
+
+    private static net.minecraftforge.items.ItemStackHandler tools(GameTestHelper test, ItemStack stack) {
+        return WandItem.tools(stack, test.getLevel().registryAccess());
+    }
+
+    private static final class TestPlayer extends ServerPlayer {
         String lastMessage = "";
 
         TestPlayer(ServerLevel level) {
-            super(level, new GameProfile(UUID.randomUUID(), "WandGameTest"));
+            super(level.getServer(), level, new GameProfile(UUID.randomUUID(), "WandGameTest"), ClientInformation.createDefault());
+            var connection = new net.minecraft.network.Connection(PacketFlow.SERVERBOUND);
+            new EmbeddedChannel(connection);
+            this.connection = new ServerGamePacketListenerImpl(level.getServer(), connection, this,
+                CommonListenerCookie.createInitial(getGameProfile(), false));
         }
 
-        @Override public void displayClientMessage(Component text, boolean overlay) {
+        @Override public void sendOverlayMessage(Component text) {
             if (text.getContents() instanceof TranslatableContents contents) lastMessage = contents.getKey();
         }
     }
@@ -77,7 +110,7 @@ public final class WandGameTests {
     }
 
     private static void clickAbsolute(ServerPlayer player, BlockPos pos, Direction face) {
-        Vec3 hit = Vec3.atCenterOf(pos).add(Vec3.atLowerCornerOf(face.getNormal()).scale(0.5));
+        Vec3 hit = Vec3.atCenterOf(pos).add(Vec3.atLowerCornerOf(face.getUnitVec3i()).scale(0.5));
         WandServer.activate(player, new BlockHitResult(hit, face, pos, false));
     }
 
@@ -100,7 +133,7 @@ public final class WandGameTests {
     }
 
     private static void unloadTestChunks(ServerLevel level, List<ChunkPos> added) {
-        for (ChunkPos chunk : added) level.setChunkForced(chunk.x, chunk.z, false);
+        for (ChunkPos chunk : added) level.setChunkForced(chunk.x(), chunk.z(), false);
     }
 
     private static int countBlocks(ServerLevel level, BlockPos min, BlockPos max, Block block) {
@@ -115,9 +148,9 @@ public final class WandGameTests {
         new WandSettings(operation, mode, 1, false, 1, Extension.FULL).write(player.getMainHandItem());
     }
 
-    @GameTest(template = "empty")
+    @GameTest(structure = "buildwand:empty")
     public static void registrationRecipesPersistenceAndXp(GameTestHelper test) {
-        require(net.minecraftforge.fml.ModList.get().getModContainerById("buildwand").orElseThrow()
+        require(net.minecraftforge.fml.ModList.getModContainerById("buildwand").orElseThrow()
             .getModInfo().getDisplayName().equals("MagicBuildWand"), "public name with the original internal mod ID");
         int[] capacities = {250, 500, 1_000, 5_000, 10_000, 25_000, 1_000_000};
         int[] legacyDurabilities = {125, 250, 500, 1_250, 2_500, 5_000, 5_000_000};
@@ -128,30 +161,32 @@ public final class WandGameTests {
             require(item.capacity == capacities[index] && item.durability == capacities[index] * 5, tier);
             require(WandItem.remaining(stack) == item.durability, "new wand has full durability: " + tier);
             int oldMax = legacyDurabilities[index++];
-            stack.getOrCreateTag().putInt("Wear", oldMax * 2 / 5);
-            var legacy = ItemStack.of(stack.save(new CompoundTag()));
+            WandItem.updateData(stack, tag -> tag.putInt("Wear", oldMax * 2 / 5));
+            var legacy = reload(test, stack);
             int expectedWear = item.durability * 2 / 5;
             require(WandItem.wear(legacy) == expectedWear, "legacy wear keeps its proportion: " + tier);
-            require(!legacy.getOrCreateTag().contains("WearMax"), "reading legacy NBT leaves it intact");
+            require(!WandItem.data(legacy).contains("WearMax"), "reading legacy NBT leaves it intact");
             WandItem.wear(legacy, expectedWear + 1);
-            var migrated = ItemStack.of(legacy.save(new CompoundTag()));
+            var migrated = reload(test, legacy);
             require(WandItem.wear(migrated) == expectedWear + 1, "current wear survives a reload exactly: " + tier);
-            var recipe = test.getLevel().getRecipeManager().byKey(BuildWand.id(tier + "_build_wand")).orElseThrow();
-            require(recipe.getType() == RecipeType.CRAFTING && recipe.getResultItem().getItem() == item, "recipe: " + tier);
+            var recipeKey = ResourceKey.create(Registries.RECIPE, BuildWand.id(tier + "_build_wand"));
+            var recipe = test.getLevel().recipeAccess().byKey(recipeKey).orElseThrow().value();
+            require(recipe instanceof ShapedRecipe shaped && recipe.getType() == RecipeType.CRAFTING
+                && shaped.assemble(CraftingInput.EMPTY).getItem() == item, "recipe: " + tier);
         }
         var player = player(test);
         var stack = player.getMainHandItem();
-        var tools = WandItem.tools(stack);
+        var tools = tools(test, stack);
         for (int slot = 0; slot < 9; slot++) tools.setStackInSlot(slot, new ItemStack(Items.IRON_PICKAXE));
         require(!tools.isItemValid(0, new ItemStack(Items.DIAMOND_SWORD)), "tool filter");
-        stack.getOrCreateTag().putInt("Wear", 125);
+        WandItem.updateData(stack, tag -> tag.putInt("Wear", 125));
         var options = new WandSettings(Operation.REPLACE, ShapeMode.CIRCLE, 7, true, 25, Extension.FULL);
         options.write(stack);
-        stack.getOrCreateTag().remove("Extension");
-        var reloaded = ItemStack.of(stack.save(new CompoundTag()));
+        WandItem.updateData(stack, tag -> tag.remove("Extension"));
+        var reloaded = reload(test, stack);
         require(WandItem.remaining(reloaded) == 0 && !reloaded.isEmpty(), "depleted wand survived save and reload");
         require(WandSettings.read(reloaded).equals(options), "settings persistence");
-        for (int slot = 0; slot < 9; slot++) require(WandItem.tools(reloaded).getStackInSlot(slot).is(Items.IRON_PICKAXE), "tool persistence " + slot);
+        for (int slot = 0; slot < 9; slot++) require(tools(test, reloaded).getStackInSlot(slot).is(Items.IRON_PICKAXE), "tool persistence " + slot);
         Experience.change(player, 10);
         Experience.repair(player);
         require(Experience.available(player) == 0 && WandItem.remaining(stack) == 100, "partial XP repair");
@@ -161,14 +196,14 @@ public final class WandGameTests {
         test.succeed();
     }
 
-    @GameTest(template = "empty")
+    @GameTest(structure = "buildwand:empty")
     public static void placeTorchOffhandAndUndo(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.PLACE, ShapeMode.AREA);
         test.setBlock(BASE, Blocks.STONE);
         test.setBlock(BASE.east(), Blocks.STONE);
         test.setBlock(BASE.east(2), Blocks.STONE);
-        player.getInventory().offhand.set(0, new ItemStack(Items.TORCH));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.TORCH));
         player.getInventory().setItem(35, new ItemStack(Items.TORCH));
         WandMenu menu = new WandMenu(1, player.getInventory(), 0, true);
         require(menu.slots.size() == 18, "only nine tool and nine hotbar slots");
@@ -197,20 +232,20 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty")
+    @GameTest(structure = "buildwand:empty")
     public static void replaceBreakLootAndRestrictedUndo(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.REPLACE, ShapeMode.DIRECTION);
         test.setBlock(BASE, Blocks.DIAMOND_ORE);
         ItemStack pick = new ItemStack(Items.IRON_PICKAXE);
-        pick.enchant(Enchantments.SILK_TOUCH, 1);
-        WandItem.tools(player.getMainHandItem()).setStackInSlot(0, pick);
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        pick.enchant(test.getLevel().registryAccess().getOrThrow(Enchantments.SILK_TOUCH), 1);
+        tools(test, player.getMainHandItem()).setStackInSlot(0, pick);
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
         click(test, player, BASE, Direction.UP);
         test.runAtTickTime(8, () -> {
             test.assertBlockPresent(Blocks.GLASS, BASE);
             require(WandItem.wear(player.getMainHandItem()) == 1, "replacement uses one durability");
-            require(WandItem.tools(player.getMainHandItem()).getStackInSlot(0).getDamageValue() == 1, "tool wear");
+            require(tools(test, player.getMainHandItem()).getStackInSlot(0).getDamageValue() == 1, "tool wear");
             require(Materials.count(player, new ItemStack(Items.DIAMOND_ORE)) == 1, "Silk Touch loot");
             Materials.take(player, new ItemStack(Items.DIAMOND_ORE), 1);
             WandServer.undo(player);
@@ -222,7 +257,7 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty")
+    @GameTest(structure = "buildwand:empty")
     public static void twoPointCreativeFillAndUndo(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -230,7 +265,7 @@ public final class WandGameTests {
         test.setBlock(BASE, Blocks.STONE);
         test.setBlock(BASE.east(2).above(), Blocks.OAK_PLANKS);
         click(test, player, BASE, Direction.UP);
-        require(WandItem.Anchor.get(player.getMainHandItem(), player.level) != null, "first point persisted");
+        require(WandItem.Anchor.get(player.getMainHandItem(), player.level()) != null, "first point persisted");
         click(test, player, BASE.east(2).above(), Direction.WEST);
         test.runAtTickTime(8, () -> {
             test.assertBlockPresent(Blocks.STONE, BASE);
@@ -247,13 +282,13 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty", batch = "mining")
+    @GameTest(structure = "buildwand:empty", environment = "mining")
     public static void destroyFallbackToolXpAndUndo(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.DESTROY, ShapeMode.AREA);
         test.setBlock(BASE, Blocks.DIAMOND_ORE);
         test.setBlock(BASE.east(), Blocks.DIAMOND_ORE);
-        var tools = WandItem.tools(player.getMainHandItem());
+        var tools = tools(test, player.getMainHandItem());
         ItemStack worn = new ItemStack(Items.IRON_PICKAXE);
         worn.setDamageValue(worn.getMaxDamage() - 1);
         tools.setStackInSlot(0, worn);
@@ -265,7 +300,7 @@ public final class WandGameTests {
         test.runAtTickTime(10, () -> {
             test.assertBlockPresent(Blocks.AIR, BASE);
             test.assertBlockPresent(Blocks.AIR, BASE.east());
-            var stored = WandItem.tools(player.getMainHandItem());
+            var stored = tools(test, player.getMainHandItem());
             require(stored.getStackInSlot(0).isEmpty(), "worn pickaxe broke");
             require(stored.getStackInSlot(1).getDamageValue() == 1, "continued with second pickaxe");
             require(activeMenu.tools().getStackInSlot(0).isEmpty()
@@ -284,20 +319,17 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty", batch = "protection")
+    @GameTest(structure = "buildwand:empty", environment = "protection")
     public static void deniedPlacementRestoresOriginal(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.REPLACE, ShapeMode.DIRECTION);
         test.setBlock(BASE, Blocks.COBBLESTONE);
-        WandItem.tools(player.getMainHandItem()).setStackInSlot(0, new ItemStack(Items.IRON_PICKAXE));
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
-        Consumer<BlockEvent.EntityPlaceEvent> protect = event -> {
-            if (event.getEntity() == player) event.setCanceled(true);
-        };
-        MinecraftForge.EVENT_BUS.addListener(protect);
+        tools(test, player.getMainHandItem()).setStackInSlot(0, new ItemStack(Items.IRON_PICKAXE));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
+        var protect = BlockEvent.EntityPlaceEvent.BUS.addListener(event -> event.getEntity() == player);
         click(test, player, BASE, Direction.UP);
         test.runAtTickTime(20, () -> {
-            MinecraftForge.EVENT_BUS.unregister(protect);
+            BlockEvent.EntityPlaceEvent.BUS.removeListener(protect);
             test.assertBlockPresent(Blocks.COBBLESTONE, BASE);
             require(player.getOffhandItem().is(Items.GLASS), "cancelled replacement should not consume glass");
             require(WandItem.wear(player.getMainHandItem()) == 0, "cancelled replacement should not wear wand");
@@ -306,19 +338,18 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty", batch = "protection")
+    @GameTest(structure = "buildwand:empty", environment = "protection")
     public static void eventExceptionReleasesPendingWork(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.PLACE, ShapeMode.DIRECTION);
         test.setBlock(BASE, Blocks.STONE);
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS, 2));
-        Consumer<BlockEvent.EntityPlaceEvent> throwingListener = event -> {
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 2));
+        var throwingListener = BlockEvent.EntityPlaceEvent.BUS.addListener((Consumer<BlockEvent.EntityPlaceEvent>) event -> {
             if (event.getEntity() == player) throw new IllegalStateException("Regression test placement exception");
-        };
-        MinecraftForge.EVENT_BUS.addListener(throwingListener);
+        });
         click(test, player, BASE, Direction.DOWN);
         test.runAtTickTime(12, () -> {
-            MinecraftForge.EVENT_BUS.unregister(throwingListener);
+            BlockEvent.EntityPlaceEvent.BUS.removeListener(throwingListener);
             require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.stop_failed"),
                 "placement exception reported and removed the active job");
             test.assertBlockPresent(Blocks.AIR, TARGET);
@@ -333,7 +364,7 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty", timeoutTicks = 220, batch = "load")
+    @GameTest(structure = "buildwand:empty", maxTicks = 220, environment = "load")
     public static void largeFillRunsAcrossTicks(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -360,7 +391,7 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty", batch = "queue")
+    @GameTest(structure = "buildwand:empty", environment = "queue")
     public static void durabilityLimitAndRestart(GameTestHelper test) {
         var player = player(test);
         ItemStack stack = player.getMainHandItem();
@@ -386,7 +417,7 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty", batch = "queue")
+    @GameTest(structure = "buildwand:empty", environment = "queue")
     public static void woodCapacityCountsOnlySuccessfulChangesForAllOperations(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -398,7 +429,7 @@ public final class WandGameTests {
         for (Operation operation : Operation.values()) {
             sequence.thenExecute(() -> {
                 settings(player, operation, ShapeMode.FILL);
-                player.getInventory().offhand.set(0, new ItemStack(operation == Operation.DESTROY ? Items.STONE : Items.GLASS));
+                player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(operation == Operation.DESTROY ? Items.STONE : Items.GLASS));
                 boolean place = operation == Operation.PLACE;
                 for (BlockPos pos : BlockPos.betweenClosed(first, last)) {
                     level.setBlock(pos, (place ? Blocks.AIR : Blocks.STONE).defaultBlockState(), Block.UPDATE_CLIENTS);
@@ -425,7 +456,7 @@ public final class WandGameTests {
         sequence.thenSucceed();
     }
 
-    @GameTest(template = "empty", timeoutTicks = 600, batch = "sphere")
+    @GameTest(structure = "buildwand:empty", maxTicks = 600, environment = "sphere")
     public static void radius125SphereCancelAndUndo(GameTestHelper test) {
         var player = player(test);
         var level = test.getLevel();
@@ -443,10 +474,9 @@ public final class WandGameTests {
         // The sphere can start on either side of the chunk boundary. Track a placement
         // confirmed by Forge instead of assuming one particular neighbor is editable.
         var firstPlacement = new java.util.concurrent.atomic.AtomicReference<BlockPos>();
-        Consumer<BlockEvent.EntityPlaceEvent> record = event -> {
+        var record = BlockEvent.EntityPlaceEvent.BUS.addListener((Consumer<BlockEvent.EntityPlaceEvent>) event -> {
             if (event.getEntity() == player) firstPlacement.compareAndSet(null, event.getPos().immutable());
-        };
-        MinecraftForge.EVENT_BUS.addListener(record);
+        });
         var selection = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, false, 1, Extension.FULL);
         require(Selection.radius(selection, edge.subtract(center)) == 125, "exact sphere radius");
         var hit = new BlockHitResult(Vec3.atCenterOf(edge), Direction.UP, edge, false);
@@ -471,7 +501,7 @@ public final class WandGameTests {
                     "placed a block from the radius-125 sphere");
             })
             .thenExecute(() -> {
-                MinecraftForge.EVENT_BUS.unregister(record);
+                BlockEvent.EntityPlaceEvent.BUS.removeListener(record);
                 require(menu.clickMenuButton(player, WandMenu.CANCEL), "menu cancel accepted");
                 require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.cancelled"), "cancel releases immediately");
                 require(level.getBlockState(firstPlacement.get()).is(Blocks.GLASS), "cancel preserved work");
@@ -489,7 +519,7 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "continuation", timeoutTicks = 300)
+    @GameTest(structure = "buildwand:empty", environment = "continuation", maxTicks = 300)
     public static void activeBuildKeepsOriginalMaterialSettingsAndMovedWand(GameTestHelper test) {
         var player = player(test);
         ServerLevel level = test.getLevel();
@@ -499,8 +529,8 @@ public final class WandGameTests {
         inventory.setItem(0, wand("diamond"));
         ItemStack initial = player.getMainHandItem();
         settings(player, Operation.PLACE, ShapeMode.FILL);
-        initial.getOrCreateTag().put("UnrelatedData", new CompoundTag());
-        inventory.offhand.set(0, new ItemStack(Items.GLASS, 64));
+        WandItem.updateData(initial, tag -> tag.put("UnrelatedData", new CompoundTag()));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 64));
         for (int i = 10; i < 15; i++) inventory.setItem(i, new ItemStack(Items.GLASS, 64));
         level.setBlockAndUpdate(first, Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(last, Blocks.OAK_PLANKS.defaultBlockState());
@@ -518,13 +548,13 @@ public final class WandGameTests {
         ItemStack moved = initial.copy();
         inventory.setItem(0, new ItemStack(Items.STICK));
         player.inventoryMenu.setCarried(moved);
-        inventory.selected = 1;
+        inventory.setSelectedSlot(1);
         player.setPos(first.getX() + 13, first.getY() + 10, first.getZ() + 13);
         player.setShiftKeyDown(true);
         WandServer.activate(player, new BlockHitResult(Vec3.atCenterOf(last), Direction.UP, last, false));
         player.setShiftKeyDown(false);
         require(WandServer.busy(player), "sneak-right-click cannot cancel active work");
-        inventory.offhand.set(0, new ItemStack(Items.COBBLESTONE, 64));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.COBBLESTONE, 64));
 
         test.runAtTickTime(4, () -> {
             require(WandItem.wear(moved) > 0, "the operation charges its wand even while it is on the cursor");
@@ -539,12 +569,12 @@ public final class WandGameTests {
                 require(WandItem.wear(originalInBackpack) == 318, "only original wand paid and all moved wear persisted");
                 require(WandItem.operationId(originalInBackpack) == null, "the finished job released the wand binding");
                 require(WandSettings.read(originalInBackpack).mode() == ShapeMode.DIRECTION, "future format persisted");
-                require(inventory.offhand.get(0).getCount() == 64, "changed offhand material was not used");
+                require(player.getOffhandItem().getCount() == 64, "changed offhand material was not used");
                 require(inventory.getItem(0).is(Items.STICK), "new hotbar item was left intact");
             }).thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "continuation", timeoutTicks = 500)
+    @GameTest(structure = "buildwand:empty", environment = "continuation", maxTicks = 500)
     public static void fillSkips8500OccupiedAndContinuesInTwoPasses(GameTestHelper test) {
         var player = player(test);
         var level = test.getLevel();
@@ -552,7 +582,7 @@ public final class WandGameTests {
         inventory.setItem(0, wand("iron"));
         settings(player, Operation.PLACE, ShapeMode.FILL);
         for (int slot = 1; slot <= 25; slot++) inventory.setItem(slot, new ItemStack(Items.GLASS, 64));
-        inventory.offhand.set(0, new ItemStack(Items.GLASS, 64));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 64));
 
         BlockPos first = new BlockPos(320, 190, 320);
         BlockPos last = first.offset(24, 19, 19);
@@ -586,7 +616,7 @@ public final class WandGameTests {
                 require(WandItem.wear(player.getMainHandItem()) == 1000, "occupied prefix cost no wear");
                 require(Materials.count(player, new ItemStack(Items.GLASS)) == initialSupply - 1000,
                     "occupied prefix cost no materials");
-                inventory.offhand.set(0, inventory.removeItemNoUpdate(25));
+                player.setItemInHand(InteractionHand.OFF_HAND, inventory.removeItemNoUpdate(25));
                 select(player, first, last);
             })
             .thenWaitUntil(() -> require(!WandServer.busy(player), "remaining fill completed"))
@@ -610,10 +640,40 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "hollow-sphere", timeoutTicks = 15000)
+    @GameTest(structure = "buildwand:empty", environment = "netherite_capacity", maxTicks = 30000)
+    public static void netheriteBuildsExactlyOneMillionBlocks(GameTestHelper test) {
+        var level = test.getLevel().getServer().getLevel(ResourceKey.create(Registries.DIMENSION, BuildWand.id("test_void")));
+        require(level != null, "Void dimension is available for the capacity test");
+        var player = new TestPlayer(level);
+        player.setGameMode(GameType.CREATIVE);
+        player.getInventory().setItem(0, wand("netherite"));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.STONE));
+        settings(player, Operation.PLACE, ShapeMode.FILL);
+        BlockPos first = new BlockPos(1100, 24, 0);
+        BlockPos last = first.offset(99, 99, 100);
+        var chunks = loadTestChunks(level, first, last);
+        level.setBlockAndUpdate(first, Blocks.GLASS.defaultBlockState());
+        level.setBlockAndUpdate(last, Blocks.GLASS.defaultBlockState());
+        select(player, first, last);
+        require(WandServer.busy(player), "million-block fill was queued");
+        test.startSequence()
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "waiting for the full Netherite batch"))
+            .thenExecute(() -> {
+                int placed = countBlocks(level, first, last, Blocks.STONE);
+                require(placed == 1_000_000, "expected exactly 1,000,000 placements, got " + placed);
+                require(level.getBlockState(first).is(Blocks.GLASS) && level.getBlockState(last).is(Blocks.GLASS),
+                    "capacity-limited fill preserved the two markers");
+                require(WandItem.wear(player.getMainHandItem()) == 0 && player.getOffhandItem().getCount() == 1,
+                    "creative fill did not spend resources or durability");
+                unloadTestChunks(level, chunks);
+            })
+            .thenSucceed();
+    }
+
+    @GameTest(structure = "buildwand:empty", environment = "hollow_sphere", maxTicks = 15000)
     public static void radius150HollowSphereResumesAndCompletes(GameTestHelper test) {
         // Use an empty dimension with enough vertical space for the entire sphere.
-        var key = ResourceKey.create(Registry.DIMENSION_REGISTRY, new ResourceLocation(BuildWand.ID, "test_void"));
+        var key = ResourceKey.create(Registries.DIMENSION, BuildWand.id("test_void"));
         var level = test.getLevel().getServer().getLevel(key);
         require(level != null, "Void dimension is available for the sphere test");
         var player = new TestPlayer(level);
@@ -621,7 +681,7 @@ public final class WandGameTests {
         player.getInventory().setItem(0, wand("netherite"));
         var settings = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.FULL);
         settings.write(player.getMainHandItem());
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
         BlockPos center = new BlockPos(500, 120, 0);
         BlockPos edge = center.east(150);
         List<ChunkPos> chunks = loadTestChunks(level, center.offset(-150, 0, -150), center.offset(150, 0, 150));
@@ -684,7 +744,7 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "area-diagonals", timeoutTicks = 150)
+    @GameTest(structure = "buildwand:empty", environment = "area_diagonals", maxTicks = 150)
     public static void areaFollowsStairsInOnePlaneForAllOperations(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -702,7 +762,7 @@ public final class WandGameTests {
         test.setBlock(obstruction, Blocks.DIRT);
 
         settings(player, Operation.PLACE, ShapeMode.AREA);
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
         click(test, player, start, Direction.SOUTH);
         test.startSequence()
             .thenWaitUntil(() -> require(!WandServer.busy(player), "placement finished"))
@@ -711,7 +771,7 @@ public final class WandGameTests {
                 test.assertBlockPresent(Blocks.DIRT, obstruction);
                 test.assertBlockPresent(Blocks.AIR, disconnected.south());
                 settings(player, Operation.REPLACE, ShapeMode.AREA);
-                player.getInventory().offhand.set(0, new ItemStack(Items.OAK_PLANKS));
+                player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.OAK_PLANKS));
                 click(test, player, start, Direction.SOUTH);
             })
             .thenWaitUntil(() -> require(!WandServer.busy(player), "replacement finished"))
@@ -721,7 +781,7 @@ public final class WandGameTests {
                 test.assertBlockPresent(Blocks.STONE, otherLayer);
                 test.assertBlockPresent(Blocks.STONE, disconnected);
                 settings(player, Operation.DESTROY, ShapeMode.AREA);
-                player.getInventory().offhand.set(0, ItemStack.EMPTY);
+                player.setItemInHand(InteractionHand.OFF_HAND, ItemStack.EMPTY);
                 click(test, player, start, Direction.SOUTH);
             })
             .thenWaitUntil(() -> require(!WandServer.busy(player), "destruction finished"))
@@ -734,12 +794,12 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "area-diagonals", timeoutTicks = 150)
+    @GameTest(structure = "buildwand:empty", environment = "area_diagonals", maxTicks = 150)
     public static void destroysOnlyTheExposedWallFaceAboveTheFloor(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
         settings(player, Operation.DESTROY, ShapeMode.AREA);
-        player.getInventory().offhand.set(0, new ItemStack(Items.STONE));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.STONE));
         BlockPos base = new BlockPos(2, 2, 3);
         List<BlockPos> wall = List.of(base.above(), base.east().above(2), base.east(2).above());
         for (BlockPos pos : wall) test.setBlock(pos, Blocks.STONE);
@@ -765,7 +825,7 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "destruction-filter", timeoutTicks = 250)
+    @GameTest(structure = "buildwand:empty", environment = "destruction_filter", maxTicks = 250)
     public static void destructionFilterAppliesToEveryMode(GameTestHelper test) {
         var level = test.getLevel();
         var player = player(test);
@@ -780,7 +840,7 @@ public final class WandGameTests {
                 level.setBlockAndUpdate(middle, Blocks.STONE.defaultBlockState());
                 level.setBlockAndUpdate(end, Blocks.DIRT.defaultBlockState());
                 new WandSettings(Operation.DESTROY, mode, 7, false, 3, Extension.FULL).write(player.getMainHandItem());
-                player.getInventory().offhand.set(0, new ItemStack(Items.STONE, 16));
+                player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.STONE, 16));
                 if (mode.twoPoints()) {
                     select(player, start, end);
                 } else {
@@ -801,7 +861,7 @@ public final class WandGameTests {
         sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "destruction-filter", timeoutTicks = 150)
+    @GameTest(structure = "buildwand:empty", environment = "destruction_filter", maxTicks = 150)
     public static void survivalFilterSnapshotKeepsToolWearAndTorchVariants(GameTestHelper test) {
         var player = player(test);
         var held = player.getMainHandItem();
@@ -810,31 +870,31 @@ public final class WandGameTests {
             && Materials.matchesDestructionFilter(Blocks.WALL_TORCH.defaultBlockState(), filter)
             && !Materials.matchesDestructionFilter(Blocks.REDSTONE_TORCH.defaultBlockState(), filter),
             "torch filter includes ordinary standing and wall torch only");
-        WandItem.tools(held).setStackInSlot(0, new ItemStack(Items.IRON_PICKAXE));
+        tools(test, held).setStackInSlot(0, new ItemStack(Items.IRON_PICKAXE));
         BlockPos last = BASE.east(2);
         test.setBlock(BASE, Blocks.STONE);
         test.setBlock(BASE.east(), Blocks.DIRT);
         test.setBlock(last, Blocks.STONE);
         var firstFilter = new ItemStack(Items.STONE, 4);
-        player.getInventory().offhand.set(0, firstFilter);
+        player.setItemInHand(InteractionHand.OFF_HAND, firstFilter);
         settings(player, Operation.DESTROY, ShapeMode.FILL);
         select(player, test.absolutePos(BASE), test.absolutePos(last));
         require(WandServer.busy(player), "survival job accepted");
         player.getInventory().setItem(1, firstFilter);
-        player.getInventory().offhand.set(0, new ItemStack(Items.DIRT, 6));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.DIRT, 6));
         test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "destruction finished"))
             .thenExecute(() -> {
                 test.assertBlockPresent(Blocks.AIR, BASE);
                 test.assertBlockPresent(Blocks.DIRT, BASE.east());
                 test.assertBlockPresent(Blocks.AIR, last);
-                require(WandItem.wear(held) == 2 && WandItem.tools(held).getStackInSlot(0).getDamageValue() == 2,
+                require(WandItem.wear(held) == 2 && tools(test, held).getStackInSlot(0).getDamageValue() == 2,
                     "only the matched blocks wear the wand and pickaxe");
                 require(firstFilter.getCount() == 4 && player.getOffhandItem().getCount() == 6,
                     "neither filter stack was spent");
             }).thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "extension", timeoutTicks = 150)
+    @GameTest(structure = "buildwand:empty", environment = "extension", maxTicks = 150)
     public static void extensionMenuPersistsAndPlaneIntersectionsAreChargedOnce(GameTestHelper test) {
         var player = player(test);
         var level = test.getLevel();
@@ -845,7 +905,7 @@ public final class WandGameTests {
         settings(player, Operation.PLACE, ShapeMode.SQUARE);
         require(menu.clickMenuButton(player, 11) && menu.clickMenuButton(player, 12), "enable all planes");
         require(menu.clickMenuButton(player, WandMenu.UPPER), "choose the upper extension");
-        var shape = WandSettings.read(ItemStack.of(stack.save(new CompoundTag())));
+        var shape = WandSettings.read(reload(test, stack));
         require(shape.extension() == Extension.UPPER && shape.planes() == 7, "extension and planes saved per item");
         require(WandSettings.read(wand("diamond")).extension() == Extension.FULL, "another wand uses the default");
 
@@ -857,7 +917,7 @@ public final class WandGameTests {
         }
         level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(last, Blocks.STONE.defaultBlockState());
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS, 64));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 64));
         select(player, center, last);
         test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "placement finished"))
             .thenExecute(() -> {
@@ -872,7 +932,7 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "extension")
+    @GameTest(structure = "buildwand:empty", environment = "extension")
     public static void geometryHasBothHalvesAndThePreviewReachesRadius150(GameTestHelper test) {
         var level = test.getLevel();
         BlockPos origin = new BlockPos(0, 120, 0);
@@ -903,7 +963,7 @@ public final class WandGameTests {
             }
         }
         var sphere = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.UPPER);
-        var guide = PreviewGeometry.guide(sphere, origin, origin.east(150), level.getMinBuildHeight(), level.getMaxBuildHeight(), 25);
+        var guide = PreviewGeometry.guide(sphere, origin, origin.east(150), level.getMinY(), level.getMaxY() + 1, 25);
         require(guide.size() < 1000, "large guide has bounded geometry");
         var vertices = guide.stream().flatMap(line -> java.util.stream.Stream.of(line.from(), line.to())).toList();
         Vec3 center = Vec3.atCenterOf(origin);
@@ -927,7 +987,7 @@ public final class WandGameTests {
         return points;
     }
 
-    @GameTest(template = "empty", batch = "selection")
+    @GameTest(structure = "buildwand:empty", environment = "selection")
     public static void clearPendingSelectionWithoutCancellingActiveWork(GameTestHelper test) {
         var player = player(test);
         var wand = player.getMainHandItem();
@@ -937,22 +997,22 @@ public final class WandGameTests {
             if (!mode.twoPoints()) continue;
             settings(player, Operation.PLACE, mode);
             click(test, player, BASE, Direction.UP);
-            require(WandItem.Anchor.get(wand, player.level).pos().equals(test.absolutePos(BASE)), "point marked for " + mode);
+            require(WandItem.Anchor.get(wand, player.level()).pos().equals(test.absolutePos(BASE)), "point marked for " + mode);
             player.setXRot(-90);
-            require(WandItem.Anchor.get(wand, player.level) != null, "looking up leaves the first point");
+            require(WandItem.Anchor.get(wand, player.level()) != null, "looking up leaves the first point");
             WandServer.cancelSelection(player);
-            require(WandItem.Anchor.get(wand, player.level) == null && player.lastMessage.equals("buildwand.selection_cancelled"),
+            require(WandItem.Anchor.get(wand, player.level()) == null && player.lastMessage.equals("buildwand.selection_cancelled"),
                 "air-click action clears only the point for " + mode);
         }
         settings(player, Operation.PLACE, ShapeMode.FILL);
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS, 12));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 12));
         click(test, player, BASE, Direction.UP);
         WandServer.dimensionChanged(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent(
             player, net.minecraft.world.level.Level.OVERWORLD, net.minecraft.world.level.Level.NETHER));
-        require(WandItem.Anchor.get(wand, player.level) == null, "dimension transition clears a saved point");
+        require(WandItem.Anchor.get(wand, player.level()) == null, "dimension transition clears a saved point");
         click(test, player, BASE, Direction.UP);
         click(test, player, BASE.east(2), Direction.UP);
-        require(WandItem.Anchor.get(wand, player.level) == null && WandServer.busy(player), "confirmed selection is active");
+        require(WandItem.Anchor.get(wand, player.level()) == null && WandServer.busy(player), "confirmed selection is active");
         WandServer.cancelSelection(player);
         require(WandServer.busy(player), "air click leaves the confirmed operation active");
         test.runAtTickTime(12, () -> {
@@ -962,11 +1022,11 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty", batch = "mob-placement")
+    @GameTest(structure = "buildwand:empty", environment = "mob_placement")
     public static void placeThroughMobsButNotOtherBlockers(GameTestHelper test) {
         var level = test.getLevel();
         var player = player(test);
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS, 12));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 12));
         settings(player, Operation.PLACE, ShapeMode.FILL);
         BlockPos start = test.absolutePos(BASE);
         BlockPos end = start.east(5);
@@ -974,16 +1034,16 @@ public final class WandGameTests {
         level.setBlockAndUpdate(start.east(4), Blocks.GOLD_BLOCK.defaultBlockState());
         level.setBlockAndUpdate(end, Blocks.STONE.defaultBlockState());
 
-        var villager = net.minecraft.world.entity.EntityType.VILLAGER.create(level);
-        var zombie = net.minecraft.world.entity.EntityType.ZOMBIE.create(level);
-        var stand = net.minecraft.world.entity.EntityType.ARMOR_STAND.create(level);
+        var villager = net.minecraft.world.entity.EntityTypes.VILLAGER.create(level, EntitySpawnReason.COMMAND);
+        var zombie = net.minecraft.world.entity.EntityTypes.ZOMBIE.create(level, EntitySpawnReason.COMMAND);
+        var stand = net.minecraft.world.entity.EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
         var entities = List.of(villager, zombie, stand);
         for (int i = 0; i < entities.size(); i++) {
             var entity = entities.get(i);
             Vec3 center = Vec3.atBottomCenterOf(start.east(i + 1));
             entity.setPos(center.x, center.y, center.z);
             entity.setNoGravity(true);
-            entity.setInvulnerable(true);
+            entity.setInvulnerableTime(120);
             entity.blocksBuilding = true;
             level.addFreshEntity(entity);
         }
@@ -1005,12 +1065,12 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(template = "empty", batch = "reverse-direction", timeoutTicks = 220)
+    @GameTest(structure = "buildwand:empty", environment = "reverse_direction", maxTicks = 220)
     public static void placeThroughTheCenterOfAllSixFaces(GameTestHelper test) {
         var level = test.getLevel();
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
         new WandSettings(Operation.PLACE, ShapeMode.DIRECTION, 1, false, 25, Extension.FULL).write(player.getMainHandItem());
         BlockPos center = new BlockPos(700, 180, 700);
         var chunks = loadTestChunks(level, center.offset(-25, 0, -25), center.offset(25, 0, 25));
@@ -1036,15 +1096,15 @@ public final class WandGameTests {
         sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "inclusive-radius", timeoutTicks = 5000)
+    @GameTest(structure = "buildwand:empty", environment = "inclusive_radius", maxTicks = 5000)
     public static void radius75BuildReachesBothEndsAndPreservesTheClickedBlock(GameTestHelper test) {
-        var key = ResourceKey.create(Registry.DIMENSION_REGISTRY, new ResourceLocation(BuildWand.ID, "test_void"));
+        var key = ResourceKey.create(Registries.DIMENSION, BuildWand.id("test_void"));
         var level = test.getLevel().getServer().getLevel(key);
         require(level != null, "test dimension exists");
         var player = new TestPlayer(level);
         player.setGameMode(GameType.CREATIVE);
         player.getInventory().setItem(0, wand("netherite"));
-        player.getInventory().offhand.set(0, new ItemStack(Items.GLASS));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
         var settings = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.FULL);
         settings.write(player.getMainHandItem());
         BlockPos center = new BlockPos(120, 120, 0);
@@ -1086,7 +1146,7 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(template = "empty", batch = "inclusive-radius")
+    @GameTest(structure = "buildwand:empty", environment = "inclusive_radius")
     public static void diagonalEndpointUsesItsDistanceWithTheVoxelMargin(GameTestHelper test) {
         var level = test.getLevel();
         BlockPos origin = new BlockPos(0, 120, 0);
@@ -1116,7 +1176,7 @@ public final class WandGameTests {
         test.succeed();
     }
 
-    @GameTest(template = "empty", batch = "inclusive-radius")
+    @GameTest(structure = "buildwand:empty", environment = "inclusive_radius")
     public static void roundedShapesHaveSymmetricCapsAndTheSameSolidAndHollowExterior(GameTestHelper test) {
         var level = test.getLevel();
         BlockPos origin = new BlockPos(0, 120, 0);
@@ -1151,7 +1211,7 @@ public final class WandGameTests {
         test.succeed();
     }
 
-    @GameTest(template = "empty")
+    @GameTest(structure = "buildwand:empty")
     public static void geometryAndNineDirections(GameTestHelper test) {
         BlockPos origin = test.absolutePos(BASE);
         require(WandLayout.FORMAT_ORDER.equals(java.util.List.of(ShapeMode.FILL, ShapeMode.AREA, ShapeMode.DIRECTION,
@@ -1178,7 +1238,7 @@ public final class WandGameTests {
         }
         for (Direction face : Direction.values()) {
             Set<BlockPos> starts = new HashSet<>();
-            Vec3 n = Vec3.atLowerCornerOf(face.getNormal());
+            Vec3 n = Vec3.atLowerCornerOf(face.getUnitVec3i());
             Vec3 up = Selection.up(face, Direction.NORTH);
             Vec3 right = up.cross(n);
             for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {

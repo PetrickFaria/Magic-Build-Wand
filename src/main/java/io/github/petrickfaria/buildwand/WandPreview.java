@@ -1,11 +1,14 @@
 package io.github.petrickfaria.buildwand;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.math.Matrix4f;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import org.joml.Matrix4f;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiComponent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -30,8 +33,6 @@ import java.util.List;
 import java.util.Objects;
 
 final class WandPreview {
-    private static final BufferBuilder MODELS = new BufferBuilder(262_144);
-    private static final BufferBuilder LINES = new BufferBuilder(65_536);
     private static Scan scan;
     private static Component hint;
 
@@ -79,8 +80,8 @@ final class WandPreview {
 
     private static WandItem.Anchor anchor(Player player, ItemStack wand, WandSettings settings) {
         if (!settings.mode().twoPoints()) return null;
-        WandItem.Anchor anchor = WandItem.Anchor.get(wand, player.level);
-        return anchor != null && anchor.valid(player.level) ? anchor : null;
+        WandItem.Anchor anchor = WandItem.Anchor.get(wand, player.level());
+        return anchor != null && anchor.valid(player.level()) ? anchor : null;
     }
 
     static BlockHitResult validTarget(Minecraft game) {
@@ -105,7 +106,7 @@ final class WandPreview {
         boolean destroy = settings.operation() == Operation.DESTROY;
         boolean place = settings.operation() == Operation.PLACE;
         ItemStack material = destroy ? ItemStack.EMPTY
-            : Materials.choose(player, player.level.getBlockState(target.getBlockPos()));
+            : Materials.choose(player, player.level().getBlockState(target.getBlockPos()));
         if (!destroy && material.isEmpty()) hint = BuildWand.tr("invalid_material");
         int limit = player.isCreative() ? tier.capacity : Math.min(tier.capacity, WandItem.remaining(wand));
         if (limit <= 0) hint = BuildWand.tr("depleted");
@@ -121,20 +122,20 @@ final class WandPreview {
         }
         long radiusLimit = mode.geometric() ? Selection.voxelLimit(settings, Selection.squaredRadius(settings,
             pos.subtract(origin))) : 0;
-        Key key = new Key(player.level, origin, mode.geometric() ? null : pos, radiusLimit,
+        Key key = new Key(player.level(), origin, mode.geometric() ? null : pos, radiusLimit,
             mode == ShapeMode.AREA ? target.getDirection() : null, step, PlacementKey.of(material, target, orientation),
-            settings, limit, material, player.isCreative(), !place && wand.hasTag() ? wand.getTag().getCompound("Tools") : null,
+            settings, limit, material, player.isCreative(), !place ? WandItem.data(wand).getCompound("Tools").orElse(null) : null,
             destroy ? Materials.destructionFilter(player.getOffhandItem()) : null);
         int chunks = game.level.getChunkSource().getLoadedChunksCount();
         boolean changed = scan != null && scan.key.level == key.level && scan.worldChanged();
         boolean loadedMore = scan != null && scan.done && scan.unknown && scan.chunks != chunks;
         if (scan == null || !scan.key.matches(key) || changed || loadedMore
-            || scan.done && scan.eligible == 0 && player.level.getGameTime() >= scan.startTick + 40) {
+            || scan.done && scan.eligible == 0 && player.level().getLevelData().getGameTime() >= scan.startTick + 40) {
             PreviewMesh reuse = null;
             if (scan != null) {
                 if (!changed && mode.twoPoints() && scan.key.canReuse(key)) {
                     reuse = scan.mesh;
-                    if (!scan.key.sameGeometry(key)) reuse.retain(Selection.footprint(player.level, settings, origin, pos));
+                    if (!scan.key.sameGeometry(key)) reuse.retain(Selection.footprint(player.level(), settings, origin, pos));
                 } else {
                     scan.mesh.close();
                 }
@@ -167,17 +168,17 @@ final class WandPreview {
             this.key = key;
             this.target = target;
             this.chunks = chunks;
-            startTick = lastValidation = player.level.getGameTime();
-            positions = Selection.positions(player.level, key.settings, key.origin, target, orientation.horizontal());
-            guide = PreviewGeometry.guide(key.settings, key.origin, target.getBlockPos(), player.level.getMinBuildHeight(),
-                player.level.getMaxBuildHeight(), key.limit);
+            startTick = lastValidation = player.level().getLevelData().getGameTime();
+            positions = Selection.positions(player.level(), key.settings, key.origin, target, orientation.horizontal());
+            guide = PreviewGeometry.guide(key.settings, key.origin, target.getBlockPos(), player.level().getMinY(),
+                player.level().getMaxY() + 1, key.limit);
             plan = new MaterialPlan(wand, key, orientation);
-            mesh = reuse == null ? new PreviewMesh(player.level, key.settings.operation(), MODELS, LINES) : reuse;
+            mesh = reuse == null ? new PreviewMesh(player.level(), key.settings.operation()) : reuse;
             recheckPlacement = reuse != null && key.placement != null;
         }
 
         boolean worldChanged() {
-            long tick = key.level.getGameTime();
+            long tick = key.level.getLevelData().getGameTime();
             if (tick == lastValidation) return false;
             lastValidation = tick;
             return mesh.changed(512, key.surfaceFace, key.origin);
@@ -185,7 +186,7 @@ final class WandPreview {
 
         void advance(Player player) {
             if (done) return;
-            Level level = player.level;
+            Level level = player.level();
             int budget = 65_536;
             long deadline = System.nanoTime() + 4_000_000;
             Operation operation = key.settings.operation();
@@ -242,9 +243,9 @@ final class WandPreview {
 
         MaterialPlan(ItemStack wand, Key key, Materials.Orientation orientation) {
             this.orientation = orientation;
-            tools = WandItem.tools(wand.copy());
+            tools = WandItem.tools(wand.copy(), key.level.registryAccess());
             originalTools = key.creative || key.settings.operation() == Operation.PLACE
-                ? tools : WandItem.tools(wand.copy());
+                ? tools : WandItem.tools(wand.copy(), key.level.registryAccess());
             for (int i = 0; i < tools.getSlots(); i++) {
                 ItemStack tool = tools.getStackInSlot(i);
                 uses[i] = tool.isDamageableItem() ? tool.getMaxDamage() - tool.getDamageValue() : Integer.MAX_VALUE;
@@ -256,25 +257,26 @@ final class WandPreview {
         }
     }
 
-    static void hud(PoseStack pose, int width, int height) {
+    static void hud(GuiGraphicsExtractor graphics) {
+        int width = graphics.guiWidth(), height = graphics.guiHeight();
         Minecraft game = Minecraft.getInstance();
-        if (game.screen != null || game.options.hideGui || game.player == null) return;
+        if (game.gui.screen() != null || game.gui.hud.isHidden() || game.player == null) return;
         Component text = hint;
         if (text == null && scan != null && validTarget(game) != null) {
             String pending = scan.done ? "" : "+";
             String possible = scan.processable < scan.key.limit ? pending : "";
             text = BuildWand.tr("preview", scan.selected + pending, scan.processable + possible);
             if (scan.eligible > scan.processable && !areaDestroy(scan.key.settings)) {
-                GuiComponent.drawCenteredString(pose, game.font, BuildWand.tr("preview_deferred"),
-                    width / 2, height - 86, 0xBDCDFF);
+                graphics.centeredText(game.font, BuildWand.tr("preview_deferred"),
+                    width / 2, height - 86, 0xFFBDCDFF);
             }
         }
-        if (text != null) GuiComponent.drawCenteredString(pose, game.font, text, width / 2, height - 76, 0xFFFFFF);
+        if (text != null) graphics.centeredText(game.font, text, width / 2, height - 76, 0xFFFFFFFF);
     }
 
-    static void draw(PoseStack pose, Matrix4f projection) {
+    static void draw(CameraRenderState cameraState, RenderTarget target) {
         Minecraft game = Minecraft.getInstance();
-        if (game.player == null || game.player.isSpectator() || game.screen != null || game.options.hideGui
+        if (game.player == null || game.player.isSpectator() || game.gui.screen() != null || game.gui.hud.isHidden()
             || !(game.player.getMainHandItem().getItem() instanceof WandItem tier)) {
             reset();
             return;
@@ -285,35 +287,39 @@ final class WandPreview {
         var marker = anchor(player, player.getMainHandItem(), settings);
         update(game, tier, aim, settings, marker);
         boolean showMesh = scan != null && aim != null;
-        Vec3 camera = game.gameRenderer.getMainCamera().getPosition();
-        if (showMesh) scan.mesh.draw(pose, projection, camera, (game.options.getEffectiveRenderDistance() + 1) * 16.0);
+        Vec3 camera = cameraState.pos;
+        if (showMesh) scan.mesh.draw(target, cameraState, (game.options.getEffectiveRenderDistance() + 1) * 16.0);
         if (areaDestroy(settings)) return;
 
-        var buffers = game.renderBuffers().bufferSource();
-        VertexConsumer lines = buffers.getBuffer(PreviewRenderTypes.OUTLINES);
-        if (showMesh && (scan.eligible > scan.processable || scan.unknown)) {
-            pose.pushPose();
-            pose.translate(-camera.x, -camera.y, -camera.z);
-            for (PreviewGeometry.Edge edge : scan.guide) {
-                segment(pose, lines, edge.from(), edge.to(), 0.75F, 0.82F, 1F);
+        var layer = PreviewRenderTypes.OUTLINES;
+        PoseStack pose = new PoseStack();
+        try (var storage = new ByteBufferBuilder(8192)) {
+            BufferBuilder lines = new BufferBuilder(storage, layer.primitiveTopology(), layer.format());
+            if (showMesh && (scan.eligible > scan.processable || scan.unknown)) {
+                pose.pushPose();
+                pose.translate(-camera.x, -camera.y, -camera.z);
+                for (PreviewGeometry.Edge edge : scan.guide) {
+                    segment(pose, lines, edge.from(), edge.to(), 0.75F, 0.82F, 1F, 2F);
+                }
+                pose.popPose();
             }
-            pose.popPose();
-        }
-        if (aim != null) {
-            if (settings.mode() == ShapeMode.DIRECTION) {
+            if (aim != null && settings.mode() == ShapeMode.DIRECTION) {
                 pose.pushPose();
                 pose.translate(-camera.x, -camera.y, -camera.z);
                 grid(pose, lines, aim, player.getDirection(), settings.operation() == Operation.PLACE);
                 pose.popPose();
             }
+            if (aim != null && (marker == null || !marker.pos().equals(aim.getBlockPos()))) {
+                outline(pose, lines, player, aim.getBlockPos(), camera, marker == null ? tier.outlineColor : 0xFFFFFF);
+            }
+            if (marker != null) outline(pose, lines, player, marker.pos(), camera, tier.outlineColor);
+            try (var buffer = PreviewRenderTypes.upload(lines, null)) {
+                if (buffer == null) return;
+                try (var pass = PreviewRenderTypes.begin(target, layer, buffer.count())) {
+                    buffer.draw(pass, layer, new Matrix4f(cameraState.viewRotationMatrix));
+                }
+            }
         }
-        buffers.endBatch(PreviewRenderTypes.OUTLINES);
-        VertexConsumer markers = buffers.getBuffer(PreviewRenderTypes.MARKERS);
-        if (aim != null && (marker == null || !marker.pos().equals(aim.getBlockPos()))) {
-            outline(pose, markers, player, aim.getBlockPos(), camera, marker == null ? tier.outlineColor : 0xFFFFFF);
-        }
-        if (marker != null) outline(pose, markers, player, marker.pos(), camera, tier.outlineColor);
-        buffers.endBatch(PreviewRenderTypes.MARKERS);
     }
 
     private static boolean areaDestroy(WandSettings settings) {
@@ -321,25 +327,25 @@ final class WandPreview {
     }
 
     private static void outline(PoseStack pose, VertexConsumer lines, Player player, BlockPos pos, Vec3 camera, int rgb) {
-        Level level = player.level;
+        Level level = player.level();
         var shape = level.hasChunkAt(pos)
             ? level.getBlockState(pos).getShape(level, pos, CollisionContext.of(player)) : Shapes.block();
         double inset = 0.004;
         pose.pushPose();
         pose.translate(pos.getX() - camera.x - inset, pos.getY() - camera.y - inset, pos.getZ() - camera.z - inset);
         pose.scale((float) (1 + 2 * inset), (float) (1 + 2 * inset), (float) (1 + 2 * inset));
-        drawShape(pose, lines, shape, (rgb >> 16 & 255) / 255F, (rgb >> 8 & 255) / 255F, (rgb & 255) / 255F);
+        drawShape(pose, lines, shape, (rgb >> 16 & 255) / 255F, (rgb >> 8 & 255) / 255F, (rgb & 255) / 255F, 5F);
         pose.popPose();
     }
 
-    static void drawShape(PoseStack pose, VertexConsumer lines, VoxelShape shape, float red, float green, float blue) {
+    static void drawShape(PoseStack pose, VertexConsumer lines, VoxelShape shape, float red, float green, float blue, float width) {
         (shape.isEmpty() ? Shapes.block() : shape).forAllEdges((x1, y1, z1, x2, y2, z2) ->
-            segment(pose, lines, new Vec3(x1, y1, z1), new Vec3(x2, y2, z2), red, green, blue));
+            segment(pose, lines, new Vec3(x1, y1, z1), new Vec3(x2, y2, z2), red, green, blue, width));
     }
 
     private static void grid(PoseStack pose, VertexConsumer lines, BlockHitResult hit, Direction facing, boolean place) {
         Direction face = hit.getDirection();
-        Vec3 normal = Vec3.atLowerCornerOf(face.getNormal());
+        Vec3 normal = Vec3.atLowerCornerOf(face.getUnitVec3i());
         Vec3 up = Selection.up(face, facing);
         Vec3 right = up.cross(normal);
         Vec3 center = Vec3.atCenterOf(hit.getBlockPos()).add(normal.scale(0.508));
@@ -392,15 +398,15 @@ final class WandPreview {
     }
 
     private static void gridLine(PoseStack pose, VertexConsumer lines, Vec3 a, Vec3 b, boolean selected) {
-        segment(pose, lines, a, b, selected ? 1F : 0.85F, selected ? 0.90F : 0.85F, selected ? 0.12F : 0.85F);
+        segment(pose, lines, a, b, selected ? 1F : 0.85F, selected ? 0.90F : 0.85F, selected ? 0.12F : 0.85F, 2F);
     }
 
-    private static void segment(PoseStack pose, VertexConsumer lines, Vec3 a, Vec3 b, float r, float g, float blue) {
+    private static void segment(PoseStack pose, VertexConsumer lines, Vec3 a, Vec3 b, float r, float g, float blue, float width) {
         Vec3 normal = b.subtract(a).normalize();
         var transform = pose.last();
-        lines.vertex(transform.pose(), (float) a.x, (float) a.y, (float) a.z).color(r, g, blue, 1F)
-            .normal(transform.normal(), (float) normal.x, (float) normal.y, (float) normal.z).endVertex();
-        lines.vertex(transform.pose(), (float) b.x, (float) b.y, (float) b.z).color(r, g, blue, 1F)
-            .normal(transform.normal(), (float) normal.x, (float) normal.y, (float) normal.z).endVertex();
+        lines.addVertex(transform.pose(), (float) a.x, (float) a.y, (float) a.z).setColor(r, g, blue, 1F)
+            .setNormal(transform, (float) normal.x, (float) normal.y, (float) normal.z).setLineWidth(width);
+        lines.addVertex(transform.pose(), (float) b.x, (float) b.y, (float) b.z).setColor(r, g, blue, 1F)
+            .setNormal(transform, (float) normal.x, (float) normal.y, (float) normal.z).setLineWidth(width);
     }
 }

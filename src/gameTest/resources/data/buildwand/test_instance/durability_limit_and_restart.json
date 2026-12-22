@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:queue",
+  "structure": "buildwand:empty",
+  "function": "buildwand:durability_limit_and_restart",
+  "max_ticks": 100
+}

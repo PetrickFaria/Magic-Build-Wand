@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:area_diagonals",
+  "structure": "buildwand:empty",
+  "function": "buildwand:destroys_only_the_exposed_wall_face_above_the_floor",
+  "max_ticks": 150
+}

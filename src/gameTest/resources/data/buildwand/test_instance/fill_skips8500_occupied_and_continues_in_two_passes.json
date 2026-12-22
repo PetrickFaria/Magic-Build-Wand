@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:continuation",
+  "structure": "buildwand:empty",
+  "function": "buildwand:fill_skips8500_occupied_and_continues_in_two_passes",
+  "max_ticks": 500
+}

@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:area_diagonals",
+  "structure": "buildwand:empty",
+  "function": "buildwand:area_follows_stairs_in_one_plane_for_all_operations",
+  "max_ticks": 150
+}

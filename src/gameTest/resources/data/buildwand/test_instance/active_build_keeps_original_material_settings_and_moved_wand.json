@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:continuation",
+  "structure": "buildwand:empty",
+  "function": "buildwand:active_build_keeps_original_material_settings_and_moved_wand",
+  "max_ticks": 300
+}

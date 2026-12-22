@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:extension",
+  "structure": "buildwand:empty",
+  "function": "buildwand:geometry_has_both_halves_and_the_preview_reaches_radius150",
+  "max_ticks": 100
+}

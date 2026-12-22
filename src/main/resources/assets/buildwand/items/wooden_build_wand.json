@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "buildwand:item/wooden_build_wand"
+  }
+}

@@ -1,10 +1,10 @@
 modLoader="javafml"
-loaderVersion="[43,44)"
+loaderVersion="[68,69)"
 license="All Rights Reserved"
 
 [[mods]]
 modId="buildwand"
-version="1.0.7"
+version="1.0.7-mc26.4.1-forge68.0.1"
 displayName="MagicBuildWand"
 authors="PetrickFaria"
 description="MagicBuildWand adds construction wands to Minecraft."
@@ -12,13 +12,13 @@ description="MagicBuildWand adds construction wands to Minecraft."
 [[dependencies.buildwand]]
 modId="forge"
 mandatory=true
-versionRange="[43.5.0]"
+versionRange="[68.0.1]"
 ordering="NONE"
 side="BOTH"
 
 [[dependencies.buildwand]]
 modId="minecraft"
 mandatory=true
-versionRange="[1.19.2]"
+versionRange="[26.4.1]"
 ordering="NONE"
 side="BOTH"

@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:destruction_filter",
+  "structure": "buildwand:empty",
+  "function": "buildwand:destruction_filter_applies_to_every_mode",
+  "max_ticks": 250
+}

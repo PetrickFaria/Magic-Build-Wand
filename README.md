@@ -1,6 +1,8 @@
 # MagicBuildWand
 
-Mod para Minecraft Java Edition 1.19.2 com Forge 43.5.0. Use Java 17. Instale o JAR na pasta `mods` do cliente e também na do servidor em partidas multiplayer.
+Esta branch é para Minecraft Java Edition 26.4.1 com Forge 68.0.1 e Java 25. Instale o JAR na pasta `mods` do cliente e também na do servidor em partidas multiplayer.
+
+A versão para Minecraft 1.19.2 e Forge 43.5.0 segue disponível nas releases anteriores.
 
 MagicBuildWand usa o ID interno `buildwand` e conserva os registros, ferramentas, configurações e durabilidade das varinhas salvas nas versões anteriores.
 
@@ -25,9 +27,10 @@ MagicBuildWand usa o ID interno `buildwand` e conserva os registros, ferramentas
 ./gradlew releaseBuild
 ./gradlew runGameTestServer
 ./gradlew runClient
+./gradlew runServer
 ```
 
-O JAR é gerado em `build/libs/MagicBuildWand-1.0.7.jar`. Os sete PNGs de 32 × 32 ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica as dimensões, a transparência e a silhueta compartilhada antes de empacotar.
+O JAR é gerado em `build/libs/MagicBuildWand-1.0.7-mc26.4.1-forge68.0.1.jar`. Os sete PNGs de 32 × 32 ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica as dimensões, a transparência e a silhueta compartilhada antes de empacotar.
 
 ## Limites da compilação atual
 

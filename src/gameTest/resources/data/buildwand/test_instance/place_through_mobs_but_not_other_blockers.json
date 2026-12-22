@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:mob_placement",
+  "structure": "buildwand:empty",
+  "function": "buildwand:place_through_mobs_but_not_other_blockers",
+  "max_ticks": 100
+}

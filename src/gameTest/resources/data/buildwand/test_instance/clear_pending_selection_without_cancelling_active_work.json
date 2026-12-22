@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:selection",
+  "structure": "buildwand:empty",
+  "function": "buildwand:clear_pending_selection_without_cancelling_active_work",
+  "max_ticks": 100
+}

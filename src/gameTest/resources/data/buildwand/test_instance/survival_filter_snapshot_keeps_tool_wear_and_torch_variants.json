@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:destruction_filter",
+  "structure": "buildwand:empty",
+  "function": "buildwand:survival_filter_snapshot_keeps_tool_wear_and_torch_variants",
+  "max_ticks": 150
+}
