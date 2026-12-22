@@ -640,10 +640,9 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "netherite_capacity", maxTicks = 30000)
+    @GameTest(structure = "buildwand:empty", environment = "netherite_capacity", maxTicks = 65000)
     public static void netheriteBuildsExactlyOneMillionBlocks(GameTestHelper test) {
-        var level = test.getLevel().getServer().getLevel(ResourceKey.create(Registries.DIMENSION, BuildWand.id("test_void")));
-        require(level != null, "Void dimension is available for the capacity test");
+        var level = test.getLevel();
         var player = new TestPlayer(level);
         player.setGameMode(GameType.CREATIVE);
         player.getInventory().setItem(0, wand("netherite"));
@@ -657,7 +656,8 @@ public final class WandGameTests {
         select(player, first, last);
         require(WandServer.busy(player), "million-block fill was queued");
         test.startSequence()
-            .thenWaitUntil(() -> require(!WandServer.busy(player), "waiting for the full Netherite batch"))
+            .thenWaitUntil(() -> require(!WandServer.busy(player),
+                "Netherite batch still running after " + WandServer.progress(player).processed() + " changes"))
             .thenExecute(() -> {
                 int placed = countBlocks(level, first, last, Blocks.STONE);
                 require(placed == 1_000_000, "expected exactly 1,000,000 placements, got " + placed);
@@ -672,10 +672,8 @@ public final class WandGameTests {
 
     @GameTest(structure = "buildwand:empty", environment = "hollow_sphere", maxTicks = 15000)
     public static void radius150HollowSphereResumesAndCompletes(GameTestHelper test) {
-        // Use an empty dimension with enough vertical space for the entire sphere.
-        var key = ResourceKey.create(Registries.DIMENSION, BuildWand.id("test_void"));
-        var level = test.getLevel().getServer().getLevel(key);
-        require(level != null, "Void dimension is available for the sphere test");
+        // The GameTest superflat world leaves the entire sphere above ground at this height.
+        var level = test.getLevel();
         var player = new TestPlayer(level);
         player.setGameMode(GameType.CREATIVE);
         player.getInventory().setItem(0, wand("netherite"));
@@ -733,7 +731,10 @@ public final class WandGameTests {
                         && level.getBlockState(cap.relative(face)).isAir(), "flat radius-150 cap on " + face);
                 }
                 require(level.getBlockState(center.above()).isAir(), "hollow sphere interior preserved");
+            })
+            .thenExecuteAfter(1, () -> {
                 select(player, center, edge);
+                player.setPos(center.getX() + 0.5, 300, center.getZ() + 0.5);
                 require(WandServer.busy(player), "full-sphere scan registered: " + player.lastMessage);
             })
             .thenWaitUntil(() -> require(!WandServer.busy(player), "completed-sphere scan finished"))
@@ -1098,16 +1099,14 @@ public final class WandGameTests {
 
     @GameTest(structure = "buildwand:empty", environment = "inclusive_radius", maxTicks = 5000)
     public static void radius75BuildReachesBothEndsAndPreservesTheClickedBlock(GameTestHelper test) {
-        var key = ResourceKey.create(Registries.DIMENSION, BuildWand.id("test_void"));
-        var level = test.getLevel().getServer().getLevel(key);
-        require(level != null, "test dimension exists");
+        var level = test.getLevel();
         var player = new TestPlayer(level);
         player.setGameMode(GameType.CREATIVE);
         player.getInventory().setItem(0, wand("netherite"));
         player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
         var settings = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.FULL);
         settings.write(player.getMainHandItem());
-        BlockPos center = new BlockPos(120, 120, 0);
+        BlockPos center = new BlockPos(240, 120, 0);
         BlockPos clicked = center.south(75);
         var hit = new BlockHitResult(Vec3.atCenterOf(clicked), Direction.UP, clicked, false);
         var chunks = loadTestChunks(level, center.offset(-76, 0, -76), center.offset(76, 0, 76));

@@ -299,7 +299,8 @@ final class PreviewMesh implements AutoCloseable {
             }
             return;
         }
-        var colorSource = game.getBlockColors().getTintSource(state, quad.materialInfo().tintIndex());
+        var colorSource = quad.materialInfo().isTinted()
+            ? game.getBlockColors().getTintSource(state, quad.materialInfo().tintIndex()) : null;
         int color = colorSource == null ? 0xFFFFFFFF : colorSource.colorInWorld(state, view, pos);
         if (!scheduled) color = ARGB.multiply(color, 0xFF99B8E6);
         instance.setColor(ARGB.color((int) (MODEL_OPACITY * 255), color));

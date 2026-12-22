@@ -44,11 +44,27 @@ minecraft {
 
         register('gameTestServer') {
             workingDir = layout.projectDirectory.dir('run-gametest')
-            mods {
-                register('buildwand') {
-                    sources(sourceSets.main, sourceSets.gameTest)
-                }
-            }
+            args '--tests', 'buildwand:*', '--report', 'buildwand-tests.xml'
+        }
+    }
+}
+
+// Forge 68 discovers the mod from its classpath root. Overlay the test classes
+// and data in a separate directory so the published mod never includes them.
+def mainClasses = tasks.named('compileJava', JavaCompile).flatMap { it.destinationDirectory }
+def gameTestClassesDir = tasks.named('compileGameTestJava', JavaCompile).flatMap { it.destinationDirectory }
+def gameTestMod = tasks.register('prepareGameTestMod', Sync) {
+    dependsOn 'classes', 'gameTestClasses'
+    from sourceSets.main.output, sourceSets.gameTest.output, mainClasses, gameTestClassesDir
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    into layout.buildDirectory.dir('gameTestMod')
+}
+tasks.withType(JavaExec).configureEach {
+    if (name == 'runGameTestServer') {
+        dependsOn gameTestMod
+        doFirst {
+            classpath = classpath - files(sourceSets.main.output, mainClasses, sourceSets.gameTest.output, gameTestClassesDir)
+            classpath += files(gameTestMod.map { it.destinationDir })
         }
     }
 }

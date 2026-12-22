@@ -404,8 +404,11 @@ final class WandServer {
         @Override Stop step(long deadline, int maxBlocks, int maxProbes) {
             ItemStack wand = findWand();
             if (wand.isEmpty()) return Stop.WAND_UNAVAILABLE;
-            ItemStackHandler tools = player.containerMenu instanceof WandMenu menu && menu.wand() == wand
-                ? menu.tools() : WandItem.tools(wand, player.level().registryAccess());
+            ItemStackHandler tools = null;
+            if (!history.creative && settings.operation() != Operation.PLACE) {
+                tools = player.containerMenu instanceof WandMenu menu && menu.wand() == wand
+                    ? menu.tools() : WandItem.tools(wand, player.level().registryAccess());
+            }
             ItemStack source = ItemStack.EMPTY;
             int successes = 0;
             for (int probes = 0; probes < maxProbes && successes < maxBlocks && System.nanoTime() < deadline; probes++) {
@@ -672,18 +675,20 @@ final class WandServer {
         final Long2IntOpenHashMap index = new Long2IntOpenHashMap();
         final List<List<ItemStack>> loot = new ArrayList<>();
         final Map<List<Tag>, Integer> palette = new HashMap<>();
+        final RegistryOps<Tag> lootOps;
 
         History(ServerLevel level, boolean creative, ItemStack material) {
             this.level = level;
             this.creative = creative;
             this.material = material;
+            lootOps = RegistryOps.create(NbtOps.INSTANCE, level.registryAccess());
             index.defaultReturnValue(-1);
         }
 
         void add(BlockPos pos, BlockState old, BlockState current, List<ItemStack> drops, int experience) {
             if (old == current) return;
-            var ops = RegistryOps.create(NbtOps.INSTANCE, level.registryAccess());
-            List<Tag> encoded = drops.stream().map(stack -> ItemStack.CODEC.encodeStart(ops, stack).getOrThrow()).toList();
+            List<Tag> encoded = drops.isEmpty() ? List.of()
+                : drops.stream().map(stack -> ItemStack.CODEC.encodeStart(lootOps, stack).getOrThrow()).toList();
             int bundle = palette.getOrDefault(encoded, -1);
             if (bundle < 0) {
                 // Bound the retained data from mods that generate uniquely tagged loot.

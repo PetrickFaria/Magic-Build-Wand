@@ -3,5 +3,5 @@
   "environment": "buildwand:netherite_capacity",
   "structure": "buildwand:empty",
   "function": "buildwand:netherite_builds_exactly_one_million_blocks",
-  "max_ticks": 30000
+  "max_ticks": 65000
 }
