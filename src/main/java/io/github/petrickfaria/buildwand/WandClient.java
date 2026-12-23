@@ -87,7 +87,7 @@ final class WandClient {
                 && MENU_KEY.isActiveAndMatches(InputConstants.Type.MOUSE.getOrCreate(event.getButton()))) {
                 Minecraft game = Minecraft.getInstance();
                 if (game.options.keyUse.getKey().equals(InputConstants.Type.MOUSE.getOrCreate(event.getButton()))
-                    && awaitingSecondPointInAir(game)) return;
+                    && hasPendingSelectionInAir(game)) return;
                 WandNetwork.requestMenu();
                 event.setCanceled(true);
             }
@@ -96,7 +96,7 @@ final class WandClient {
         @SubscribeEvent public static void use(InputEvent.InteractionKeyMappingTriggered event) {
             if (!event.isUseItem() || event.getHand() != InteractionHand.MAIN_HAND || !holdingWand()) return;
             Minecraft game = Minecraft.getInstance();
-            if (!awaitingSecondPointInAir(game)) return;
+            if (!hasPendingSelectionInAir(game)) return;
             event.setSwingHand(false);
             WandNetwork.cancelSelection();
             WandItem.Anchor.clear(game.player.getMainHandItem());
@@ -104,10 +104,10 @@ final class WandClient {
             event.setCanceled(true);
         }
 
-        private static boolean awaitingSecondPointInAir(Minecraft game) {
+        private static boolean hasPendingSelectionInAir(Minecraft game) {
             if (game.hitResult == null || game.hitResult.getType() != HitResult.Type.MISS) return false;
             var held = game.player.getMainHandItem();
-            return WandSettings.read(held).mode().twoPoints() && WandItem.Anchor.get(held, game.level) != null;
+            return WandItem.Anchor.get(held, game.level) != null;
         }
 
         private static void suppressHotbar() {

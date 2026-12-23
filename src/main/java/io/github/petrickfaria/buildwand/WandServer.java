@@ -70,7 +70,7 @@ final class WandServer {
     static void cancelSelection(ServerPlayer player) {
         ItemStack wand = player.getMainHandItem();
         if (wand.getItem() instanceof WandItem && canBuild(player) && player.containerMenu == player.inventoryMenu
-            && WandSettings.read(wand).mode().twoPoints() && WandItem.Anchor.get(wand, player.level()) != null) {
+            && WandItem.Anchor.get(wand, player.level()) != null) {
             WandItem.Anchor.clear(wand);
             say(player, "selection_cancelled");
         }
@@ -91,7 +91,7 @@ final class WandServer {
         }
         WandSettings settings = WandSettings.read(wand);
         ServerLevel level = player.level();
-        WandItem.Anchor anchor = WandItem.Anchor.get(wand, level);
+        WandItem.Anchor anchor = settings.mode().twoPoints() ? WandItem.Anchor.get(wand, level) : null;
         if (anchor != null && !anchor.valid(level)) {
             WandItem.Anchor.clear(wand);
             anchor = null;

@@ -1,6 +1,7 @@
 package io.github.petrickfaria.buildwand;
 
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
@@ -146,12 +147,12 @@ final class WandMenu extends AbstractContainerMenu {
                 if (busy()) return false;
                 WandServer.undo(serverPlayer);
             }
-            default -> changeSetting(id);
+            default -> changeSetting(serverPlayer, id);
         }
         return true;
     }
 
-    private void changeSetting(int id) {
+    private void changeSetting(ServerPlayer player, int id) {
         WandSettings old = WandSettings.read(wand());
         Operation operation = old.operation();
         ShapeMode mode = old.mode();
@@ -172,6 +173,10 @@ final class WandMenu extends AbstractContainerMenu {
         else if ((id == LESS || id == MORE) && mode == ShapeMode.DIRECTION) {
             length = Math.min(25, Math.max(1, length + (id == LESS ? -1 : 1)));
         } else if (id >= FULL) extension = Extension.values()[id - FULL];
-        new WandSettings(operation, mode, planes, hollow, length, extension).write(wand());
+        var updated = new WandSettings(operation, mode, planes, hollow, length, extension);
+        if (updated.equals(old)) return;
+        updated.write(wand());
+        // The player can close the screen before a menu-specific slot update arrives.
+        player.connection.send(new ClientboundSetPlayerInventoryPacket(held, wand().copy()));
     }
 }

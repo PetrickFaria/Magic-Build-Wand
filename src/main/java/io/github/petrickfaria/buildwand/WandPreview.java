@@ -78,7 +78,7 @@ final class WandPreview {
     static BlockHitResult validTarget(Minecraft game) {
         if (!(game.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) return null;
         BlockPos pos = hit.getBlockPos();
-        return game.level.hasChunkAt(pos) && !game.level.isOutsideBuildHeight(pos)
+        return game.level.isLoaded(pos) && !game.level.isOutsideBuildHeight(pos)
             && game.level.getWorldBorder().isWithinBounds(pos) && !game.level.getBlockState(pos).isAir() ? hit : null;
     }
 
@@ -208,7 +208,7 @@ final class WandPreview {
 
     private static void outline(PoseStack pose, VertexConsumer lines, Player player, BlockPos pos, Vec3 camera, int rgb) {
         Level level = player.level();
-        var shape = level.hasChunkAt(pos)
+        var shape = level.isLoaded(pos)
             ? level.getBlockState(pos).getShape(level, pos, CollisionContext.of(player)) : Shapes.block();
         double inset = 0.004;
         pose.pushPose();

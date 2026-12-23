@@ -66,7 +66,6 @@ record WandSettings(Operation operation, ShapeMode mode, int planes, boolean hol
 
     void write(ItemStack stack) {
         WandItem.updateData(stack, tag -> {
-            if (mode(tag) != mode || tag.getIntOr("Operation", 0) != operation.ordinal()) tag.remove("Anchor");
             boolean separate = separateShapes(tag);
             String shape = shapeKey(mode, separate);
             tag.putBoolean(SHAPE_DEFAULTS, separate);

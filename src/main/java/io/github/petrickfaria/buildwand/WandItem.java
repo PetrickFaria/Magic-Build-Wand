@@ -135,8 +135,10 @@ final class WandItem extends Item {
 
     record Anchor(BlockPos pos, String dimension) {
         boolean valid(Level level) {
-            return !level.isOutsideBuildHeight(pos) && level.getWorldBorder().isWithinBounds(pos)
-                && (!level.hasChunkAt(pos) || !level.getBlockState(pos).isAir());
+            if (level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) return false;
+            var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            // An absent client chunk is unknown, not proof that the marked block became air.
+            return chunk == null || !chunk.getBlockState(pos).isAir();
         }
 
         static Anchor get(ItemStack stack, Level level) {

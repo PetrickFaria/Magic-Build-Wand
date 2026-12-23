@@ -82,6 +82,7 @@ public final class WandGameTests {
             registry.register(BuildWand.id("extension_menu_persists_and_plane_intersections_are_charged_once"), WandGameTests::extensionMenuPersistsAndPlaneIntersectionsAreChargedOnce);
             registry.register(BuildWand.id("geometry_has_both_halves_and_the_preview_reaches_radius150"), WandGameTests::geometryHasBothHalvesAndThePreviewReachesRadius150);
             registry.register(BuildWand.id("clear_pending_selection_without_cancelling_active_work"), WandGameTests::clearPendingSelectionWithoutCancellingActiveWork);
+            registry.register(BuildWand.id("selection_survives_menu_edits"), WandGameTests::selectionSurvivesMenuEdits);
             registry.register(BuildWand.id("place_through_mobs_but_not_other_blockers"), WandGameTests::placeThroughMobsButNotOtherBlockers);
             registry.register(BuildWand.id("place_through_the_center_of_all_six_faces"), WandGameTests::placeThroughTheCenterOfAllSixFaces);
             registry.register(BuildWand.id("radius75_build_reaches_both_ends_and_preserves_the_clicked_block"), WandGameTests::radius75BuildReachesBothEndsAndPreservesTheClickedBlock);
@@ -1180,6 +1181,119 @@ public final class WandGameTests {
             if (pos != null) require(points.add(pos.subtract(origin)), "duplicate position in " + options + " at " + pos);
         }
         return points;
+    }
+
+    public static void selectionSurvivesMenuEdits(GameTestHelper test) {
+        ServerLevel level = test.getLevel();
+        BlockPos center = new BlockPos(3700, 120, -2700);
+        BlockPos edge = center.east(3);
+        List<ChunkPos> chunks = loadTestChunks(level, center.offset(-4, 0, -4), center.offset(4, 0, 4));
+        level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(edge, Blocks.STONE.defaultBlockState());
+
+        var player = new TestPlayer(level);
+        player.setGameMode(GameType.CREATIVE);
+        ItemStack stack = wand("diamond");
+        player.getInventory().setItem(0, stack);
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
+        new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.FULL).write(stack);
+        player.setPos(center.getX() + 0.5, center.getY(), center.getZ() + 4.25);
+        clickAbsolute(player, center, Direction.SOUTH);
+        var original = WandItem.Anchor.get(stack, level);
+        require(original != null && original.pos().equals(center), "marked the sphere center");
+
+        var other = new TestPlayer(level);
+        other.setGameMode(GameType.CREATIVE);
+        other.getInventory().setItem(0, wand("diamond"));
+        other.setPos(edge.getX() + 0.5, edge.getY(), edge.getZ() + 4.25);
+        clickAbsolute(other, edge, Direction.SOUTH);
+        var otherPoint = WandItem.Anchor.get(other.getMainHandItem(), level);
+        require(otherPoint != null && otherPoint.pos().equals(edge), "second player's independent point");
+
+        player.setPos(edge.getX() + 0.5, edge.getY(), edge.getZ() + 4.25);
+        var hit = new BlockHitResult(Vec3.atCenterOf(edge).add(0, 0, 0.5), Direction.SOUTH, edge, false);
+        var oldPreview = new HashSet<BlockPos>();
+        preview(player, WandSettings.read(stack), center, hit, change -> oldPreview.add(change.pos()));
+        require(oldPreview.contains(center.below(3)) && !oldPreview.contains(center.above()), "original hollow sphere preview");
+
+        var menu = new WandMenu(1, player.getInventory(), 0, true);
+        player.containerMenu = menu;
+        require(original.equals(WandItem.Anchor.get(stack, level)), "opening the menu preserves the point");
+        for (Operation operation : Operation.values()) {
+            editWithPoint(player, menu, operation.ordinal(), original);
+            require(WandSettings.read(stack).operation() == operation, "selected " + operation);
+        }
+        editWithPoint(player, menu, Operation.PLACE.ordinal(), original);
+        for (ShapeMode mode : ShapeMode.values()) {
+            editWithPoint(player, menu, mode.ordinal() + 3, original);
+            require(WandSettings.read(stack).mode() == mode, "selected " + mode);
+            if (mode.planar()) {
+                for (int plane : new int[]{11, 12, 10}) editWithPoint(player, menu, plane, original);
+                require(WandSettings.read(stack).planes() == 6, "plane switches applied");
+                for (int plane : new int[]{10, 12, 11}) editWithPoint(player, menu, plane, original);
+                require(WandSettings.read(stack).planes() == 1, "restored the XZ plane");
+            }
+            if (mode.geometric()) {
+                for (int option : new int[]{WandMenu.SOLID, WandMenu.HOLLOW, WandMenu.UPPER, WandMenu.LOWER, WandMenu.FULL}) {
+                    editWithPoint(player, menu, option, original);
+                }
+            }
+            if (mode == ShapeMode.DIRECTION) {
+                editWithPoint(player, menu, WandMenu.MORE, original);
+                require(WandSettings.read(stack).length() == 2, "increased direction quantity");
+                editWithPoint(player, menu, WandMenu.LESS, original);
+                require(WandSettings.read(stack).length() == 1, "decreased direction quantity");
+            }
+        }
+        player.getInventory().setItem(1, new ItemStack(Items.IRON_PICKAXE));
+        require(!menu.quickMoveStack(player, 10).isEmpty() && menu.tools().getItem(0).is(Items.IRON_PICKAXE),
+            "tool slot changed through the menu");
+        editWithPoint(player, menu, WandMenu.REPAIR, original);
+        player.doCloseContainer();
+        require(original.equals(WandItem.Anchor.get(stack, level)), "closing with cube selected preserves the point");
+        menu = new WandMenu(2, player.getInventory(), 0, true);
+        player.containerMenu = menu;
+        editWithPoint(player, menu, ShapeMode.SPHERE.ordinal() + 3, original);
+        editWithPoint(player, menu, WandMenu.SOLID, original);
+        editWithPoint(player, menu, WandMenu.UPPER, original);
+        player.doCloseContainer();
+
+        ItemStack saved = reload(test, stack);
+        var marked = WandItem.Anchor.get(saved, level);
+        require(original.equals(marked), "the synchronized stack carries the original center");
+        var updated = WandSettings.read(saved);
+        require(!updated.hollow() && updated.extension() == Extension.UPPER, "the synchronized stack carries the new options");
+        var newPreview = new HashSet<BlockPos>();
+        preview(player, updated, marked.pos(), hit, change -> newPreview.add(change.pos()));
+        require(newPreview.contains(center.above()) && newPreview.stream().noneMatch(pos -> pos.getY() < center.getY()),
+            "recalculated the solid upper hemisphere from the same center");
+
+        clickAbsolute(player, edge, Direction.SOUTH);
+        require(WandServer.busy(player) && WandItem.Anchor.get(stack, level) == null, "confirmed using the original center");
+        require(otherPoint.equals(WandItem.Anchor.get(other.getMainHandItem(), level)), "confirmation left the other player's point");
+        var otherMenu = new WandMenu(3, other.getInventory(), 0, true);
+        other.containerMenu = otherMenu;
+        editWithPoint(other, otherMenu, ShapeMode.AREA.ordinal() + 3, otherPoint);
+        other.doCloseContainer();
+        WandServer.cancelSelection(other);
+        require(WandItem.Anchor.get(other.getMainHandItem(), level) == null && other.lastMessage.equals("buildwand.selection_cancelled"),
+            "air-click cancellation also clears a parked point");
+        require(WandServer.busy(player), "cancelling the other player's point left the build running");
+
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "upper hemisphere completed"))
+            .thenExecute(() -> {
+                var actual = new HashSet<BlockPos>();
+                for (BlockPos pos : BlockPos.betweenClosed(center.offset(-4, -4, -4), center.offset(4, 4, 4))) {
+                    if (level.getBlockState(pos).is(Blocks.GLASS)) actual.add(pos.immutable());
+                }
+                require(actual.equals(newPreview), "built exactly the updated preview");
+                unloadTestChunks(level, chunks);
+            }).thenSucceed();
+    }
+
+    private static void editWithPoint(TestPlayer player, WandMenu menu, int button, WandItem.Anchor original) {
+        require(menu.clickMenuButton(player, button), "menu accepted button " + button);
+        require(original.equals(WandItem.Anchor.get(menu.wand(), player.level())), "button " + button + " preserved the point");
     }
 
     public static void clearPendingSelectionWithoutCancellingActiveWork(GameTestHelper test) {

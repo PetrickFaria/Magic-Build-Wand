@@ -204,7 +204,7 @@ final class PreviewMesh implements AutoCloseable {
         visible.clear();
         for (Region region : regions.values()) {
             if (region.drawable && (region.models != null || region.lines != null)
-                && level.hasChunkAt(region.origin) && (frustum == null || frustum.isVisible(region.bounds))) {
+                && level.isLoaded(region.origin) && (frustum == null || frustum.isVisible(region.bounds))) {
                 region.distance = region.center.distanceToSqr(camera);
                 visible.add(region);
             }

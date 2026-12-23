@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:selection",
+  "structure": "buildwand:empty",
+  "function": "buildwand:selection_survives_menu_edits",
+  "max_ticks": 200
+}

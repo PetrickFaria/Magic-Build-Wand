@@ -93,7 +93,7 @@ final class PreviewPlan {
         while (budget-- > 0 && System.nanoTime() < deadline && positions.hasNext()) {
             BlockPos pos = positions.next();
             if (pos == null || level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) continue;
-            if (!level.hasChunkAt(pos)) {
+            if (!level.isLoaded(pos)) {
                 missingChunks.add(ChunkPos.asLong(pos));
                 Selection.skipUnloadedRun(positions, pos);
                 continue;
@@ -139,7 +139,7 @@ final class PreviewPlan {
 
     private void observe(BlockPos pos) {
         if (level.isOutsideBuildHeight(pos)) return;
-        if (level.hasChunkAt(pos)) observe(pos, level.getBlockState(pos));
+        if (level.isLoaded(pos)) observe(pos, level.getBlockState(pos));
         else missingChunks.add(ChunkPos.asLong(pos));
     }
 
@@ -165,12 +165,12 @@ final class PreviewPlan {
     boolean inputsChanged(int budget) {
         for (var chunks = missingChunks.iterator(); chunks.hasNext();) {
             long chunk = chunks.nextLong();
-            if (level.hasChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk))) return true;
+            if (level.getChunkSource().hasChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk))) return true;
         }
         if (sections.isEmpty()) return false;
         while (budget-- > 0) {
             Section section = sections.get(validationSection);
-            if (!level.hasChunkAt(section.origin)) return true;
+            if (!level.isLoaded(section.origin)) return true;
             int next = section.positions.nextSetBit(validationIndex);
             if (next < 0) {
                 validationIndex = 0;

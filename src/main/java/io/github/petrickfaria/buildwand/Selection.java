@@ -271,7 +271,7 @@ final class Selection {
         }
 
         private boolean ready(BlockPos pos) {
-            return load == null ? level.hasChunkAt(pos) : load.test(pos);
+            return load == null ? level.isLoaded(pos) : load.test(pos);
         }
     }
 
