@@ -9,12 +9,24 @@ plugins {
     id 'net.minecraftforge.gradle' version '[7.0.17,8)'
 }
 
-version = '1.0.7-mc26.4.1-forge68.0.1'
+version = '1.0.8'
 group = 'io.github.petrickfaria.buildwand'
 base.archivesName = 'MagicBuildWand'
 
+def minecraftVersion = '26.4.1'
+def forgeVersion = '68.0.1'
+def javaVersion = 25
+def forgeMajor = forgeVersion.tokenize('.')[0].toInteger()
+def modMetadata = [modVersion: version, minecraftVersion: minecraftVersion,
+                   forgeVersion: forgeVersion, loaderRange: "[${forgeMajor},${forgeMajor + 1})"]
+
 // Mojang ships Java 25 to end users in 26.1+, so your mod should target Java 25.
-java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+java.toolchain.languageVersion = JavaLanguageVersion.of(javaVersion)
+
+tasks.named('processResources') {
+    inputs.properties(modMetadata)
+    filesMatching('META-INF/mods.toml') { expand(modMetadata) }
+}
 
 sourceSets {
     gameTest {
@@ -77,7 +89,7 @@ repositories {
 }
 
 dependencies {
-    implementation minecraft.dependency('net.minecraftforge:forge:26.4.1-68.0.1')
+    implementation minecraft.dependency("net.minecraftforge:forge:${minecraftVersion}-${forgeVersion}")
     annotationProcessor 'net.minecraftforge:eventbus-validator:7.0.6'
 }
 
@@ -114,8 +126,49 @@ tasks.register('verifySprites') {
     }
 }
 
-tasks.register('releaseBuild') {
-    dependsOn 'verifySprites', 'build'
+def releaseJar = tasks.named('jar', Jar) {
+    archiveClassifier = "MC${minecraftVersion}-Forge${forgeVersion}"
+    mustRunAfter 'verifySprites'
 }
-tasks.named('jar') { mustRunAfter 'verifySprites' }
+
+tasks.register('verifyReleaseJar') {
+    dependsOn releaseJar
+    inputs.file(releaseJar.flatMap { it.archiveFile })
+    inputs.dir(mainClasses)
+    doLast {
+        def artifact = releaseJar.get().archiveFile.get().asFile
+        def classes = mainClasses.get().asFile
+        new java.util.zip.ZipFile(artifact).withCloseable { zip ->
+            def metadata = zip.getInputStream(zip.getEntry('META-INF/mods.toml')).withCloseable {
+                it.getText('UTF-8').readLines()
+            }
+            ['modLoader="javafml"', "loaderVersion=\"${modMetadata.loaderRange}\"",
+             "version=\"${version}\"", "versionRange=\"[${forgeVersion}]\"",
+             "versionRange=\"[${minecraftVersion}]\""].each { field ->
+                if (!metadata.contains(field.toString())) {
+                    throw new GradleException("Unexpected release metadata in ${artifact.name}: ${field}")
+                }
+            }
+
+            def compiled = fileTree(classes).matching { include '**/*.class' }.files.collectEntries { file ->
+                [(classes.toPath().relativize(file.toPath()).toString().replace(File.separatorChar, '/' as char)): file]
+            }
+            def packaged = zip.entries().findAll { it.name.endsWith('.class') }
+            if (compiled.isEmpty() || packaged.size() != compiled.size() || packaged*.name.toSet() != compiled.keySet()) {
+                throw new GradleException("Class entries in ${artifact.name} differ from the compiler output")
+            }
+            packaged.each { entry ->
+                byte[] bytes = zip.getInputStream(entry).withCloseable { it.bytes }
+                int major = java.nio.ByteBuffer.wrap(bytes).getShort(6)
+                if (major != javaVersion + 44 || !Arrays.equals(bytes, compiled[entry.name].bytes)) {
+                    throw new GradleException("Unexpected Java bytecode in ${entry.name}")
+                }
+            }
+        }
+    }
+}
+
+tasks.register('releaseBuild') {
+    dependsOn 'verifySprites', 'verifyReleaseJar', 'build'
+}
 
