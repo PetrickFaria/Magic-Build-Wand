@@ -27,6 +27,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -42,6 +43,7 @@ import net.minecraftforge.eventbus.api.listener.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -601,6 +603,11 @@ public final class WandGameTests {
         level.setBlockAndUpdate(slab, Blocks.STONE_SLAB.defaultBlockState());
         level.setBlockAndUpdate(torch, Blocks.TORCH.defaultBlockState());
         int initialSupply = Materials.count(player, new ItemStack(Items.GLASS));
+        var predicted = new HashSet<BlockPos>();
+        preview(player, WandSettings.read(player.getMainHandItem()), first, hit, change -> {
+            if (change.scheduled()) predicted.add(change.pos());
+        });
+        require(predicted.size() == 1000, "preview schedules the first 1,000 free cells");
         select(player, first, last);
 
         test.startSequence()
@@ -613,15 +620,24 @@ public final class WandGameTests {
             .thenExecute(() -> {
                 require(player.lastMessage.equals("buildwand.stop_capacity"), "capacity ended the first fill");
                 require(countBlocks(level, first, last, Blocks.GLASS) == 1000, "first fill placed exactly 1,000");
+                require(predicted.stream().allMatch(pos -> level.getBlockState(pos).is(Blocks.GLASS)),
+                    "the first 1,000 coordinates matched the preview");
                 require(WandItem.wear(player.getMainHandItem()) == 1000, "occupied prefix cost no wear");
                 require(Materials.count(player, new ItemStack(Items.GLASS)) == initialSupply - 1000,
                     "occupied prefix cost no materials");
                 player.setItemInHand(InteractionHand.OFF_HAND, inventory.removeItemNoUpdate(25));
+                predicted.clear();
+                preview(player, WandSettings.read(player.getMainHandItem()), first, hit, change -> {
+                    if (change.scheduled()) predicted.add(change.pos());
+                });
+                require(predicted.size() == 500, "the updated preview schedules the remaining 500 free cells");
                 select(player, first, last);
             })
             .thenWaitUntil(() -> require(!WandServer.busy(player), "remaining fill completed"))
             .thenExecute(() -> {
                 require(countBlocks(level, first, last, Blocks.GLASS) == 1500, "second fill placed just the remaining 500");
+                require(predicted.stream().allMatch(pos -> level.getBlockState(pos).is(Blocks.GLASS)),
+                    "the remaining 500 coordinates matched the updated preview");
                 require(WandItem.wear(player.getMainHandItem()) == 1500, "only the additional 500 used wear");
                 require(Materials.count(player, new ItemStack(Items.GLASS)) == initialSupply - 1500,
                     "only the additional 500 used materials");
@@ -701,6 +717,11 @@ public final class WandGameTests {
         level.setBlock(center.above(), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(edge, Blocks.STONE.defaultBlockState());
+        var predicted = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        preview(player, settings, center, hit, change -> {
+            if (change.scheduled()) require(predicted.add(change.pos().asLong()), "duplicate radius-150 preview position");
+        });
+        require(predicted.size() == 235_481, "one occupied block omitted from the radius-150 preview");
         select(player, center, edge);
         player.setPos(center.getX() + 0.5, 300, center.getZ() + 0.5);
 
@@ -727,6 +748,8 @@ public final class WandGameTests {
                     BlockPos pos = selection.next();
                     if (pos == null) continue;
                     require(!level.getBlockState(pos).isAir(), "unfilled hollow sphere position " + pos);
+                    require(level.getBlockState(pos).is(Blocks.GLASS) == predicted.contains(pos.asLong()),
+                        "radius-150 change differs from preview at " + pos);
                     shell++;
                 }
                 require(shell == 235_482 && level.getBlockState(edge).is(Blocks.STONE),
@@ -971,18 +994,6 @@ public final class WandGameTests {
                 }
             }
         }
-        var sphere = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, true, 1, Extension.UPPER);
-        var guide = PreviewGeometry.guide(sphere, origin, origin.east(150), level.getMinY(), level.getMaxY() + 1, 25);
-        require(guide.size() < 1000, "large guide has bounded geometry");
-        var vertices = guide.stream().flatMap(line -> java.util.stream.Stream.of(line.from(), line.to())).toList();
-        Vec3 center = Vec3.atCenterOf(origin);
-        require(vertices.stream().anyMatch(vertex -> vertex.x >= center.x + 149.9)
-            && vertices.stream().anyMatch(vertex -> vertex.x <= center.x - 149.9)
-            && vertices.stream().anyMatch(vertex -> vertex.z <= center.z - 149.9)
-            && vertices.stream().anyMatch(vertex -> vertex.z >= center.z + 149.9)
-            && vertices.stream().anyMatch(vertex -> vertex.y >= center.y + 149.9)
-            && vertices.stream().allMatch(vertex -> vertex.y >= center.y - 1e-8),
-            "radius-150 guide reaches all sides of the selected hemisphere");
         test.succeed();
     }
 
@@ -1129,6 +1140,11 @@ public final class WandGameTests {
         int expected = shell;
         level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(clicked, Blocks.GOLD_BLOCK.defaultBlockState());
+        var predicted = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        preview(player, settings, center, hit, change -> {
+            if (change.scheduled()) require(predicted.add(change.pos().asLong()), "duplicate radius-75 preview position");
+        });
+        require(predicted.size() == expected - 1, "one occupied block omitted from the radius-75 preview");
         select(player, center, clicked);
         player.setPos(center.getX() + 0.5, 240, 0.5);
         test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "finished radius-75 shell"))
@@ -1137,7 +1153,10 @@ public final class WandGameTests {
                 int placed = 0;
                 while (check.hasNext()) {
                     BlockPos pos = check.next();
-                    if (pos != null && level.getBlockState(pos).is(Blocks.GLASS)) placed++;
+                    if (pos == null) continue;
+                    boolean hasGlass = level.getBlockState(pos).is(Blocks.GLASS);
+                    require(hasGlass == predicted.contains(pos.asLong()), "radius-75 change differs from preview at " + pos);
+                    if (hasGlass) placed++;
                 }
                 require(expected == 59_010 && placed == expected - 1, "complete shell except for occupied gold marker");
                 for (Direction face : Direction.values()) {
@@ -1151,6 +1170,126 @@ public final class WandGameTests {
                 }
                 unloadTestChunks(level, chunks);
             }).thenSucceed();
+    }
+
+    @GameTest(structure = "buildwand:empty", environment = "preview_matrix", maxTicks = 18000)
+    public static void previewMatchesEveryOperationAndShape(GameTestHelper test) {
+        var level = test.getLevel();
+        var player = new TestPlayer(level);
+        player.setGameMode(GameType.CREATIVE);
+        player.getInventory().setItem(0, wand("wooden"));
+        BlockPos origin = new BlockPos(2300, 200, 2500);
+        BlockPos low = origin.offset(-3, -3, -3), high = origin.offset(3, 3, 3);
+        var chunks = loadTestChunks(level, low, high);
+        var sequence = test.startSequence();
+        for (Operation operation : Operation.values()) {
+            for (ShapeMode mode : ShapeMode.values()) {
+                if (!mode.geometric()) {
+                    checkPreviewCase(sequence, player, origin, low, high,
+                        new WandSettings(operation, mode, 1, false, 3, Extension.FULL));
+                    continue;
+                }
+                for (int planes = 1; planes <= (mode.planar() ? 7 : 1); planes++) {
+                    for (boolean hollow : new boolean[]{false, true}) {
+                        for (Extension extension : Extension.values()) {
+                            checkPreviewCase(sequence, player, origin, low, high,
+                                new WandSettings(operation, mode, planes, hollow, 3, extension));
+                        }
+                    }
+                }
+            }
+        }
+        sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
+    }
+
+    private static void checkPreviewCase(net.minecraft.gametest.framework.GameTestSequence sequence, TestPlayer player,
+                                         BlockPos origin, BlockPos low, BlockPos high, WandSettings settings) {
+        var level = player.level();
+        var before = new HashMap<BlockPos, BlockState>();
+        var predicted = new HashMap<BlockPos, BlockState>();
+        sequence.thenExecute(() -> {
+            settings.write(player.getMainHandItem());
+            boolean place = settings.operation() == Operation.PLACE;
+            player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(
+                settings.operation() == Operation.DESTROY ? Items.STONE : Items.GLASS));
+            for (BlockPos pos : BlockPos.betweenClosed(low, high)) {
+                int mix = pos.getX() + 2 * pos.getY() + 3 * pos.getZ();
+                Block material = place ? mix % 7 == 0 ? Blocks.GOLD_BLOCK : Blocks.AIR
+                    : mix % 7 == 0 ? Blocks.GOLD_BLOCK : mix % 5 == 0 ? Blocks.AIR : Blocks.STONE;
+                if (settings.mode() == ShapeMode.AREA) {
+                    material = pos.getY() == origin.getY() && pos.getX() < origin.getX() + 2
+                        ? material == Blocks.GOLD_BLOCK ? material : Blocks.STONE : Blocks.AIR;
+                }
+                level.setBlock(pos, material.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+            BlockPos end = settings.mode().twoPoints() ? origin.offset(2, 1, 2) : origin;
+            level.setBlockAndUpdate(origin, Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(end, Blocks.STONE.defaultBlockState());
+            for (BlockPos pos : BlockPos.betweenClosed(low, high)) before.put(pos.immutable(), level.getBlockState(pos));
+            var face = settings.mode() == ShapeMode.DIRECTION ? Direction.NORTH : Direction.UP;
+            Vec3 point = Vec3.atCenterOf(end).add(face == Direction.NORTH ? new Vec3(0.3, 0, -0.5) : new Vec3(0, 0.5, 0));
+            var hit = new BlockHitResult(point, face, end, false);
+            if (settings.mode().twoPoints()) {
+                player.setPos(origin.getX() + 0.5, origin.getY() + 1.1, origin.getZ() + 0.5);
+                clickAbsolute(player, origin, Direction.UP);
+            }
+            player.setPos(end.getX() + 0.5, end.getY() + 1.1, end.getZ() + 0.5);
+            preview(player, settings, origin, hit, change -> {
+                if (change.scheduled()) {
+                    require(predicted.put(change.pos(), change.after() == null ? Blocks.AIR.defaultBlockState() : change.after()) == null,
+                        "preview emitted a duplicated block for " + settings + " at " + change.pos());
+                }
+            });
+            require(!predicted.isEmpty(), "fixture exposes blocks for " + settings);
+            WandServer.activate(player, hit);
+            require(WandServer.busy(player), "queued " + settings);
+        }).thenWaitUntil(() -> require(!WandServer.busy(player), "completed " + settings)).thenExecute(() -> {
+            var actual = new HashMap<BlockPos, BlockState>();
+            before.forEach((pos, state) -> {
+                if (level.getBlockState(pos) != state) actual.put(pos, level.getBlockState(pos));
+            });
+            require(actual.equals(predicted), "preview differs from the actual coordinates or states for " + settings
+                + ": predicted=" + predicted.keySet() + ", actual=" + actual.keySet());
+        });
+    }
+
+    @GameTest(structure = "buildwand:empty", environment = "preview_matrix", maxTicks = 300)
+    public static void previewTracksBlockedPositionsAndBatchLimit(GameTestHelper test) {
+        var level = test.getLevel();
+        var player = player(test);
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 2));
+        BlockPos first = test.absolutePos(BASE), end = first.east(5);
+        level.setBlockAndUpdate(first, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(end, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(first.east(), Blocks.STONE.defaultBlockState());
+        var settings = new WandSettings(Operation.PLACE, ShapeMode.FILL, 1, false, 1, Extension.FULL);
+        settings.write(player.getMainHandItem());
+        var hit = new BlockHitResult(Vec3.atCenterOf(end).add(0, 0.5, 0), Direction.UP, end, false);
+        var old = preview(player, settings, first, hit, change -> {});
+        require(old.processable == 2 && old.eligible == 3, "observed the requested cells outside the available batch");
+        level.setBlockAndUpdate(first.east(), Blocks.AIR.defaultBlockState());
+        require(old.inputsChanged(512), "a previously occupied position invalidates the cached plan");
+        var scheduled = new HashSet<BlockPos>();
+        var deferred = new HashSet<BlockPos>();
+        preview(player, settings, first, hit, change -> (change.scheduled() ? scheduled : deferred).add(change.pos()));
+        require(scheduled.size() == 2 && deferred.size() == 2, "the updated preview distinguishes the current batch");
+        select(player, first, end);
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "completed material-limited build"))
+            .thenExecute(() -> {
+                for (BlockPos pos : scheduled) require(level.getBlockState(pos).is(Blocks.GLASS), "built " + pos);
+                for (BlockPos pos : deferred) require(level.getBlockState(pos).isAir(), "deferred " + pos);
+            }).thenSucceed();
+    }
+
+    private static PreviewPlan preview(TestPlayer player, WandSettings settings, BlockPos origin,
+                                       BlockHitResult hit, Consumer<PreviewPlan.Change> emit) {
+        var wand = player.getMainHandItem();
+        var material = settings.operation() == Operation.DESTROY ? ItemStack.EMPTY
+            : Materials.choose(player, player.level().getBlockState(hit.getBlockPos()));
+        int limit = Materials.batchLimit(player, wand, ((WandItem) wand.getItem()).capacity, material);
+        var plan = new PreviewPlan(player, settings, origin, hit, wand, material, limit, Materials.Orientation.capture(player), false);
+        while (!plan.done) plan.advance(65_536, Long.MAX_VALUE, emit);
+        return plan;
     }
 
     @GameTest(structure = "buildwand:empty", environment = "inclusive_radius")

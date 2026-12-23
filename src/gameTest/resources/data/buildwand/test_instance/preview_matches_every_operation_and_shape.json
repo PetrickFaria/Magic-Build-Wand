@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:preview_matrix",
+  "structure": "buildwand:empty",
+  "function": "buildwand:preview_matches_every_operation_and_shape",
+  "max_ticks": 18000
+}

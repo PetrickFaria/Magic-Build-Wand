@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:preview_matrix",
+  "structure": "buildwand:empty",
+  "function": "buildwand:preview_tracks_blocked_positions_and_batch_limit",
+  "max_ticks": 300
+}

@@ -11,7 +11,7 @@ MagicBuildWand usa o ID interno `buildwand` e conserva os registros, ferramentas
 - Segure a varinha na mão principal e pressione **1** para abrir as opções, inclusive durante uma operação. O atalho pode ser alterado em Controles.
 - Escolha a operação, o formato e, quando disponíveis, os planos, o preenchimento, a extensão ou o comprimento da linha.
 - **Extensão** vale para Círculo, Esfera, Quadrado e Cubo. **Superior** e **Inferior** dividem a forma pelo centro e compartilham a linha ou plano central. No plano XZ, **Superior** aponta para o norte e **Inferior** para o sul. As formas ocas mantêm somente a casca original da metade escolhida.
-- Clique com o botão direito para usar a varinha. Preencher, Círculo, Esfera, Quadrado e Cubo usam dois cliques. O contorno verde acompanha a mira e o amarelo fica no primeiro ponto. Clique no ar para cancelar a seleção pendente.
+- Clique com o botão direito para usar a varinha. Preencher, Círculo, Esfera, Quadrado e Cubo usam dois cliques. O primeiro ponto recebe a cor da varinha e o contorno branco acompanha a mira depois da marcação. Clique no ar para cancelar a seleção pendente.
 - Em **Direção**, as setas indicam os oito trajetos externos da grade. O indicador central coloca blocos no lado oposto à face clicada. A linha aceita de 1 a 25 blocos.
 - Um bloco colocável na mão secundária fornece o material de **Colocar** e **Substituir**. Em **Destruir**, ele funciona como filtro e fica na mão secundária. Deixe essa mão vazia para destruir todos os tipos elegíveis. Guarde picaretas, machados ou pás nos nove slots da varinha para destruir ou substituir no Sobrevivência.
 - O modo **Área** conecta os blocos iguais pelos lados e pelas diagonais no plano da face clicada.
@@ -30,12 +30,12 @@ MagicBuildWand usa o ID interno `buildwand` e conserva os registros, ferramentas
 ./gradlew runServer
 ```
 
-O JAR é gerado em `build/libs/MagicBuildWand-1.0.8-MC26.4.1-Forge68.0.1.jar`. Os sete PNGs de 32 × 32 ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica os sprites, os metadados do JAR e se o arquivo contém todas as classes compiladas para Java 25.
+O JAR é gerado em `build/libs/MagicBuildWand-1.0.9-MC26.4.1-Forge68.0.1.jar`. Os sete PNGs de 32 × 32 ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica os sprites, os metadados do JAR e se o arquivo contém todas as classes compiladas para Java 25.
 
 ## Limites da compilação atual
 
 - O total mostrado durante a operação é uma estimativa de quantas posições ainda podem ser processadas, considerando a seleção e os limites iniciais. Posições em chunks descarregados são ignoradas para evitar forçar o carregamento do mundo.
-- A prévia constrói a malha por região e mostra os modelos com 75% de opacidade. Contornos azuis indicam posições além do lote atual. Chunks carregados e faces visíveis definem o que a câmera pode mostrar. O servidor confirma materiais, ferramentas, permissões e posições válidas durante a execução.
+- A prévia constrói a malha por região. O lote atual usa modelos com 75% de opacidade para colocação e faces vermelhas com 50% de opacidade para destruição. As posições elegíveis além do lote atual aparecem com contornos azuis. O servidor confirma materiais, ferramentas, permissões e posições válidas durante a execução.
 - Em **Colocar**, a varinha ignora a colisão com mobs durante a colocação. A física normal do Minecraft volta a valer em seguida.
 - As operações pulam blocos com entidades de bloco, como baús, e algumas estruturas de múltiplas posições, como camas e portas.
 - O histórico de desfazer fica na memória do servidor durante a sessão. Desfazer exige os recursos e o XP recuperados na operação e pode pular posições alteradas, descarregadas ou protegidas. O histórico é limitado para evitar acumular operações grandes.

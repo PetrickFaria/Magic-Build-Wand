@@ -104,8 +104,7 @@ final class WandServer {
         }
         ItemStack material = settings.operation() == Operation.DESTROY ? ItemStack.EMPTY
             : Materials.choose(player, level.getBlockState(hit.getBlockPos()));
-        if (settings.operation() != Operation.DESTROY && (material.isEmpty()
-            || !Materials.supported(((BlockItem) material.getItem()).getBlock().defaultBlockState()))) {
+        if (settings.operation() != Operation.DESTROY && !Materials.validMaterial(material)) {
             say(player, "invalid_material");
             return;
         }
@@ -368,8 +367,7 @@ final class WandServer {
             this.hit = hit;
             this.orientation = Materials.Orientation.capture(player);
             this.positions = positions;
-            int budget = history.creative ? capacity : Math.min(capacity, WandItem.remaining(wand));
-            if (!history.creative && !material.isEmpty()) budget = Math.min(budget, Materials.count(player, material));
+            int budget = Materials.batchLimit(player, wand, capacity, material);
             this.selectionBound = settings.mode() == ShapeMode.AREA ? -1
                 : Selection.targetUpperBound(positions, settings, Integer.MAX_VALUE);
             this.target = selectionBound < 0 ? budget : Math.min(budget, selectionBound);
@@ -469,7 +467,7 @@ final class WandServer {
             ServerLevel level = history.level;
             boolean place = settings.operation() != Operation.DESTROY;
             boolean destroy = settings.operation() != Operation.PLACE;
-            if (destroy == before.isAir() || !Materials.supported(before)) return false;
+            if (!Materials.canTarget(settings.operation(), before, destructionFilter)) return false;
             if (destroy && !history.creative && before.getDestroySpeed(level, pos) < 0) return false;
 
             int slot = destroy && !history.creative ? Materials.tool(tools, before, level, pos) : -1;

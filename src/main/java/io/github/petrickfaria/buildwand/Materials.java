@@ -75,6 +75,21 @@ final class Materials {
         return state.is(filter.getBlock()) || state.getBlock().asItem() == filter;
     }
 
+    static boolean canTarget(Operation operation, BlockState state, BlockItem filter) {
+        return (operation == Operation.PLACE) == state.isAir()
+            && supported(state) && matchesDestructionFilter(state, filter);
+    }
+
+    static boolean validMaterial(ItemStack material) {
+        return material.getItem() instanceof BlockItem block && supported(block.getBlock().defaultBlockState());
+    }
+
+    static int batchLimit(Player player, ItemStack wand, int capacity, ItemStack material) {
+        if (player.isCreative()) return capacity;
+        int limit = Math.min(capacity, WandItem.remaining(wand));
+        return material.isEmpty() ? limit : Math.min(limit, count(player, material));
+    }
+
     static boolean matches(ItemStack stack, ItemStack template) {
         return !stack.isEmpty() && ItemStack.isSameItemSameComponents(stack, template);
     }

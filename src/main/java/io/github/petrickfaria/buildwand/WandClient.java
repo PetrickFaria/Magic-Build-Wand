@@ -26,6 +26,7 @@ import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.registries.RegisterEvent;
 import net.minecraft.client.core.registries.ClientRegistries;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.HitResult;
 
 @Mod.EventBusSubscriber(modid = BuildWand.ID, value = Dist.CLIENT)
@@ -127,7 +128,9 @@ final class WandClient {
         }
 
         @SubscribeEvent public static boolean highlight(RenderHighlightEvent.Block event) {
-            return holdingWand() && WandPreview.validTarget(Minecraft.getInstance()) != null;
+            Minecraft game = Minecraft.getInstance();
+            return holdingWand() && game.gameMode != null && game.gameMode.getPlayerMode() != GameType.ADVENTURE
+                && WandPreview.validTarget(game) != null;
         }
     }
 }

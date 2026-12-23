@@ -9,7 +9,7 @@ plugins {
     id 'net.minecraftforge.gradle' version '[7.0.17,8)'
 }
 
-version = '1.0.8'
+version = '1.0.9'
 group = 'io.github.petrickfaria.buildwand'
 base.archivesName = 'MagicBuildWand'
 

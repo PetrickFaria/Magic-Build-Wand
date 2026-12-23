@@ -12,16 +12,22 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayDeque;
 import java.util.Iterator;
 import java.util.List;
+import java.util.function.Consumer;
 
 final class Selection {
     private Selection() {}
 
     static Iterator<BlockPos> positions(Level level, WandSettings settings, BlockPos anchor,
                                         BlockHitResult hit, Direction facing) {
+        return positions(level, settings, anchor, hit, facing, null);
+    }
+
+    static Iterator<BlockPos> positions(Level level, WandSettings settings, BlockPos anchor,
+                                        BlockHitResult hit, Direction facing, Consumer<BlockPos> observeSurface) {
         boolean place = settings.operation() == Operation.PLACE;
         BlockPos end = hit.getBlockPos();
         return switch (settings.mode()) {
-            case AREA -> new Surface(level, end, hit.getDirection(), place);
+            case AREA -> new Surface(level, end, hit.getDirection(), place, observeSurface);
             case DIRECTION -> line(hit, facing, place, settings.length()).iterator();
             default -> {
                 Footprint footprint = footprint(level, settings, anchor, end);
@@ -205,13 +211,15 @@ final class Selection {
         private final Direction face;
         private final boolean place;
         private final Block block;
+        private final Consumer<BlockPos> observe;
         private final LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
         private final LongOpenHashSet visited = new LongOpenHashSet();
 
-        Surface(Level level, BlockPos start, Direction face, boolean place) {
+        Surface(Level level, BlockPos start, Direction face, boolean place, Consumer<BlockPos> observe) {
             this.level = level;
             this.face = face;
             this.place = place;
+            this.observe = observe;
             this.block = level.getBlockState(start).getBlock();
             queue.enqueue(start.asLong());
             visited.add(start.asLong());
@@ -221,9 +229,11 @@ final class Selection {
 
         @Override public BlockPos next() {
             BlockPos pos = BlockPos.of(queue.dequeueLong());
+            if (observe != null) observe.accept(pos);
             if (level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos) || !level.getWorldBorder().isWithinBounds(pos)) return null;
             var state = level.getBlockState(pos);
             BlockPos front = pos.relative(face);
+            if (observe != null && state.is(block)) observe.accept(front);
             if (!state.is(block) || !level.isOutsideBuildHeight(front) && !level.hasChunkAt(front)
                 || !Block.shouldRenderFace(state, level.getBlockState(front), face)) return null;
             for (int[] offset : NEIGHBORS) {
