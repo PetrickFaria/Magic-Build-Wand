@@ -52,7 +52,7 @@ final class WandClient {
     }
 
     @SubscribeEvent public static void overlays(RegisterGuiLayersEvent event) {
-        event.registerAbove(VanillaGuiLayers.HOTBAR, BuildWand.id("selection"),
+        event.registerBelow(VanillaGuiLayers.OVERLAY_MESSAGE, BuildWand.id("selection"),
             (graphics, deltaTracker) -> WandPreview.hud(graphics));
     }
 

@@ -17,7 +17,7 @@ final class WandMenu extends AbstractContainerMenu {
     private static final int TOOL_COUNT = 9;
     private static final int HOTBAR_START = TOOL_COUNT;
     private static final int BUSY = 1, UNDOING = 2, WAND_IN_USE = 4;
-    private final int[] progressFields = new int[15];
+    private final int[] progressFields = new int[17];
     private final SimpleContainer tools;
     private final Inventory inventory;
     private final int held;
@@ -69,6 +69,7 @@ final class WandMenu extends AbstractContainerMenu {
                         case 4 -> status.scan().invalid();
                         case 5 -> status.scan().empty();
                         case 6 -> status.scan().pending();
+                        case 7 -> status.scan().failed();
                         default -> throw new IllegalStateException("Unknown progress field");
                     };
                     return (field & 1) == 1 ? (short) value : (short) (value >> 16);
@@ -84,7 +85,7 @@ final class WandMenu extends AbstractContainerMenu {
     WandServer.Progress progress() {
         if (inventory.player instanceof ServerPlayer player) return WandServer.progress(player);
         return new WandServer.Progress((progressFields[0] & UNDOING) != 0, progressCount(1), progressCount(3),
-            new WandServer.Scan(progressCount(5), progressCount(7), progressCount(9), progressCount(11), progressCount(13)));
+            new WandServer.Scan(progressCount(5), progressCount(7), progressCount(9), progressCount(11), progressCount(13), progressCount(15)));
     }
 
     private int progressCount(int field) {
@@ -159,8 +160,12 @@ final class WandMenu extends AbstractContainerMenu {
         int length = old.length();
         Extension extension = old.extension();
         if (id < 3) operation = Operation.values()[id];
-        else if (id < 10) mode = ShapeMode.values()[id - 3];
-        else if (id < 13 && mode.planar()) {
+        else if (id < 10) {
+            var target = WandSettings.forMode(wand(), ShapeMode.values()[id - 3]);
+            mode = target.mode();
+            hollow = target.hollow();
+            extension = target.extension();
+        } else if (id < 13 && mode.planar()) {
             int updated = planes ^ (1 << (id - 10));
             if (updated != 0) planes = updated;
         } else if ((id == HOLLOW || id == SOLID) && mode.geometric()) hollow = id == HOLLOW;

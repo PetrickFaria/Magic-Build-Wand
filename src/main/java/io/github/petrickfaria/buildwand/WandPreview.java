@@ -150,6 +150,9 @@ final class WandPreview {
         int width = graphics.guiWidth(), height = graphics.guiHeight();
         Minecraft game = Minecraft.getInstance();
         if (game.screen != null || game.options.hideGui || game.player == null) return;
+        // Follow the action bar when extra health, armor or air rows push it upwards.
+        int barOffset = Math.max(68, Math.max(game.gui.leftHeight, game.gui.rightHeight) + 9);
+        int textY = height - barOffset - 16;
         Component text = hint;
         if (text == null && scan != null && validTarget(game) != null) {
             String pending = scan.plan.done ? "" : "+";
@@ -157,10 +160,10 @@ final class WandPreview {
             text = BuildWand.tr("preview", scan.plan.selected + pending, scan.plan.processable + possible);
             if (scan.plan.eligible > scan.plan.processable) {
                 graphics.drawCenteredString(game.font, BuildWand.tr("preview_deferred"),
-                    width / 2, height - 86, 0xFFBDCDFF);
+                    width / 2, textY - 10, 0xFFBDCDFF);
             }
         }
-        if (text != null) graphics.drawCenteredString(game.font, text, width / 2, height - 76, 0xFFFFFFFF);
+        if (text != null) graphics.drawCenteredString(game.font, text, width / 2, textY, 0xFFFFFFFF);
     }
 
     static void draw(CameraRenderState cameraState, RenderTarget target, Matrix4fc view, Frustum frustum) {

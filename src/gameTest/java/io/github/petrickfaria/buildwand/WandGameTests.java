@@ -1,6 +1,7 @@
 package io.github.petrickfaria.buildwand;
 
 import com.mojang.authlib.GameProfile;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
@@ -57,6 +58,8 @@ public final class WandGameTests {
     @SubscribeEvent
     public static void registerTests(RegisterEvent event) {
         event.register(Registries.TEST_FUNCTION, registry -> {
+            registry.register(BuildWand.id("new_wand_defaults_and_legacy_settings"), WandGameTests::newWandDefaultsAndLegacySettings);
+            registry.register(BuildWand.id("giant_shapes_across_unloaded_chunks_and_undo"), WandGameTests::giantShapesAcrossUnloadedChunksAndUndo);
             registry.register(BuildWand.id("registration_recipes_persistence_and_xp"), WandGameTests::registrationRecipesPersistenceAndXp);
             registry.register(BuildWand.id("place_torch_offhand_and_undo"), WandGameTests::placeTorchOffhandAndUndo);
             registry.register(BuildWand.id("replace_break_loot_and_restricted_undo"), WandGameTests::replaceBreakLootAndRestrictedUndo);
@@ -173,6 +176,44 @@ public final class WandGameTests {
 
     private static void settings(ServerPlayer player, Operation operation, ShapeMode mode) {
         new WandSettings(operation, mode, 1, false, 1, Extension.FULL).write(player.getMainHandItem());
+    }
+
+    public static void newWandDefaultsAndLegacySettings(GameTestHelper test) {
+        var player = player(test);
+        for (String tier : BuildWand.WANDS.keySet()) {
+            ItemStack stack = wand(tier);
+            player.getInventory().setItem(0, stack);
+            var menu = new WandMenu(1, player.getInventory(), 0, true);
+            var first = WandSettings.read(stack);
+            require(first.operation() == Operation.PLACE && first.mode() == ShapeMode.FILL, tier + " defaults");
+            require(menu.clickMenuButton(player, ShapeMode.SPHERE.ordinal() + 3), "select sphere");
+            require(WandSettings.read(stack).hollow() && WandSettings.read(stack).extension() == Extension.FULL,
+                "first sphere defaults");
+            require(menu.clickMenuButton(player, WandMenu.SOLID), "manual solid sphere");
+            require(menu.clickMenuButton(player, WandMenu.UPPER), "manual upper sphere");
+            require(menu.clickMenuButton(player, ShapeMode.CUBE.ordinal() + 3), "select cube");
+            require(WandSettings.read(stack).hollow() && WandSettings.read(stack).extension() == Extension.FULL,
+                "first cube defaults are independent of manually changed sphere");
+            require(menu.clickMenuButton(player, WandMenu.LOWER), "manual lower cube");
+            require(menu.clickMenuButton(player, ShapeMode.SPHERE.ordinal() + 3), "return to sphere");
+            var saved = reload(test, stack);
+            require(!WandSettings.read(saved).hollow() && WandSettings.read(saved).extension() == Extension.UPPER,
+                "sphere changes survived switches and serialization");
+            var cube = WandSettings.forMode(saved, ShapeMode.CUBE);
+            require(cube.hollow() && cube.extension() == Extension.LOWER, "cube options stayed saved");
+        }
+
+        var legacy = wand("diamond");
+        WandItem.updateData(legacy, tag -> {
+            tag.putInt("Mode", ShapeMode.CUBE.ordinal());
+            tag.putInt("Operation", Operation.DESTROY.ordinal());
+            tag.putBoolean("Hollow", false);
+            tag.putInt("Extension", Extension.LOWER.ordinal());
+        });
+        var stored = WandSettings.read(reload(test, legacy));
+        require(stored.mode() == ShapeMode.CUBE && stored.operation() == Operation.DESTROY
+            && !stored.hollow() && stored.extension() == Extension.LOWER, "legacy options were preserved");
+        test.succeed();
     }
 
     public static void registrationRecipesPersistenceAndXp(GameTestHelper test) {
@@ -685,6 +726,13 @@ public final class WandGameTests {
         var chunks = loadTestChunks(level, first, last);
         level.setBlockAndUpdate(first, Blocks.GLASS.defaultBlockState());
         level.setBlockAndUpdate(last, Blocks.GLASS.defaultBlockState());
+        var expected = new LongOpenHashSet(1_000_000);
+        var hit = new BlockHitResult(Vec3.atCenterOf(last), Direction.UP, last, false);
+        var selected = Selection.positions(level, WandSettings.read(player.getMainHandItem()), first, hit, Direction.NORTH);
+        while (expected.size() < 1_000_000 && selected.hasNext()) {
+            BlockPos pos = selected.next();
+            if (pos != null && !pos.equals(first) && !pos.equals(last)) expected.add(pos.asLong());
+        }
         select(player, first, last);
         require(WandServer.busy(player), "million-block fill was queued");
         test.startSequence()
@@ -697,9 +745,127 @@ public final class WandGameTests {
                     "capacity-limited fill preserved the two markers");
                 require(WandItem.wear(player.getMainHandItem()) == 0 && player.getOffhandItem().getCount() == 1,
                     "creative fill did not spend resources or durability");
+                var actual = new LongOpenHashSet(1_000_000);
+                for (BlockPos pos : BlockPos.betweenClosed(first, last)) {
+                    if (level.getBlockState(pos).is(Blocks.STONE)) actual.add(pos.asLong());
+                }
+                require(actual.equals(expected), "the million changed positions matched the budgeted selection");
+                player.setPos(first.getX() + 1500, 180, first.getZ());
+                WandServer.undo(player);
+                require(WandServer.progress(player).target() == 1_000_000, "undo kept the complete million-entry history");
+            })
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "the million-entry undo completed"))
+            .thenExecute(() -> {
+                require(player.lastMessage.equals("buildwand.undo_done"), "undo reported completion");
+                for (BlockPos pos : BlockPos.betweenClosed(first, last)) {
+                    boolean marker = pos.equals(first) || pos.equals(last);
+                    BlockState state = level.getBlockState(pos);
+                    if (!(marker ? state.is(Blocks.GLASS) : state.isAir())) {
+                        require(false, "the million-entry undo did not restore " + pos);
+                    }
+                }
                 unloadTestChunks(level, chunks);
             })
             .thenSucceed();
+    }
+
+    private record GiantShape(ShapeMode mode, int radius, boolean hollow) {
+        boolean includes(int x, int y, int z) {
+            if (mode == ShapeMode.CUBE) {
+                int edge = Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z)));
+                return hollow ? edge == radius : edge <= radius;
+            }
+            int square = x * x + y * y + z * z;
+            int limit = radius * (radius + 1);
+            int outerNeighbor = square + 2 * Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z))) + 1;
+            return square <= limit && (!hollow || outerNeighbor > limit);
+        }
+    }
+
+    public static void giantShapesAcrossUnloadedChunksAndUndo(GameTestHelper test) {
+        var sequence = test.startSequence();
+        List<GiantShape> shapes = List.of(new GiantShape(ShapeMode.SPHERE, 25, false),
+            new GiantShape(ShapeMode.SPHERE, 75, true), new GiantShape(ShapeMode.SPHERE, 125, true),
+            new GiantShape(ShapeMode.SPHERE, 150, true), new GiantShape(ShapeMode.CUBE, 100, true),
+            new GiantShape(ShapeMode.CUBE, 26, false));
+        for (int i = 0; i < shapes.size(); i++) {
+            checkGiantShape(test, sequence, shapes.get(i), new BlockPos(-11000 + 600 * i, 125, -9500));
+        }
+        sequence.thenSucceed();
+    }
+
+    private static void checkGiantShape(GameTestHelper test, net.minecraft.gametest.framework.GameTestSequence sequence,
+                                        GiantShape shape, BlockPos center) {
+        ServerLevel level = test.getLevel();
+        int radius = shape.radius;
+        BlockPos edge = center.east(radius);
+        BlockPos remote = center.west(radius);
+        int chunkX = remote.getX() >> 4, chunkZ = remote.getZ() >> 4;
+        var player = new TestPlayer(level);
+        var expected = new LongOpenHashSet();
+        var actual = new LongOpenHashSet();
+        Consumer<BlockEvent.EntityPlaceEvent> capture = event -> {
+            if (event.getEntity() == player && event.getPlacedBlock().is(Blocks.GLASS)) {
+                require(actual.add(event.getPos().asLong()), "duplicate placed position for " + shape);
+            }
+        };
+        sequence.thenExecute(() -> {
+            for (int z = -radius; z <= radius; z++) {
+                for (int y = -radius; y <= radius; y++) {
+                    for (int x = -radius; x <= radius; x++) {
+                        if (shape.includes(x, y, z)) expected.add(center.offset(x, y, z).asLong());
+                    }
+                }
+            }
+            expected.remove(center.asLong());
+            expected.remove(edge.asLong());
+            require(!expected.isEmpty() && expected.contains(remote.asLong()), "fixture includes opposite cap");
+            level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(edge, Blocks.STONE.defaultBlockState());
+            require(level.getChunkSource().getChunkNow(chunkX, chunkZ) == null, "opposite cap starts in an unloaded chunk");
+            player.setGameMode(GameType.CREATIVE);
+            player.getInventory().setItem(0, wand("netherite"));
+            player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
+            new WandSettings(Operation.PLACE, shape.mode, 1, shape.hollow, 1, Extension.FULL).write(player.getMainHandItem());
+            NeoForge.EVENT_BUS.addListener(capture);
+            select(player, center, edge);
+            require(WandServer.busy(player), "giant shape entered the queue");
+            player.setPos(center.getX() + 2000, 130, center.getZ() + 2000);
+            player.getInventory().setSelectedSlot(1);
+        }).thenWaitUntil(() -> require(!WandServer.busy(player), "building " + shape + ": "
+            + WandServer.progress(player).processed())).thenExecute(() -> {
+            NeoForge.EVENT_BUS.unregister(capture);
+            require(player.lastMessage.equals("buildwand.completed"), "build completed for " + shape + ": " + player.lastMessage);
+            require(actual.equals(expected), "placed coordinates for " + shape + ": expected " + expected.size()
+                + ", observed " + actual.size());
+            verifyGiantShape(level, expected, center, edge, false);
+        }).thenWaitUntil(() -> require(level.getChunkSource().getChunkNow(chunkX, chunkZ) == null,
+            "temporary ticket released after building " + shape)).thenExecute(() -> {
+            WandServer.undo(player);
+            require(WandServer.progress(player).target() == expected.size(), "exact undo size for " + shape);
+        }).thenWaitUntil(() -> require(!WandServer.busy(player), "undoing " + shape + ": "
+            + WandServer.progress(player).processed())).thenExecute(() -> {
+            require(player.lastMessage.equals("buildwand.undo_done"), "undo completed for " + shape);
+            verifyGiantShape(level, expected, center, edge, true);
+            org.slf4j.LoggerFactory.getLogger(WandGameTests.class).info("Verified {} placements and restorations for {}",
+                expected.size(), shape);
+            expected.clear();
+            actual.clear();
+        }).thenWaitUntil(() -> require(level.getChunkSource().getChunkNow(chunkX, chunkZ) == null,
+            "temporary ticket released after undoing " + shape));
+    }
+
+    private static void verifyGiantShape(ServerLevel level, LongOpenHashSet positions, BlockPos center,
+                                         BlockPos edge, boolean restored) {
+        for (var it = positions.iterator(); it.hasNext();) {
+            BlockPos pos = BlockPos.of(it.nextLong());
+            BlockState state = level.getBlockState(pos);
+            if (!(restored ? state.isAir() : state.is(Blocks.GLASS))) {
+                require(false, "incorrect final state at " + pos + " during " + (restored ? "undo" : "build"));
+            }
+        }
+        require(level.getBlockState(center).is(Blocks.STONE) && level.getBlockState(edge).is(Blocks.STONE),
+            "preexisting markers survived the operation");
     }
 
     public static void radius150HollowSphereResumesAndCompletes(GameTestHelper test) {

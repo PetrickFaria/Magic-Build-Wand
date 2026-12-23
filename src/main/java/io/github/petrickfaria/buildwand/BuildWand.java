@@ -48,6 +48,7 @@ public final class BuildWand {
     public BuildWand(IEventBus modBus) {
         ITEMS.register(modBus);
         MENUS.register(modBus);
+        WandChunks.register(modBus);
         modBus.addListener(RegisterPayloadHandlersEvent.class, WandNetwork::register);
         WandServer.register();
         modBus.addListener(BuildCreativeModeTabContentsEvent.class, event -> {

@@ -107,17 +107,21 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         updateButtons(stack, WandSettings.read(stack));
         super.render(graphics, mouseX, mouseY, partialTick);
         var status = menu.progress();
-        if (menu.busy() && !status.undo() && isHovering(LEFT, 108, COLUMN_WIDTH, 34, mouseX, mouseY)) {
+        if (menu.busy() && isHovering(LEFT, 108, COLUMN_WIDTH, 34, mouseX, mouseY)) {
             var scan = status.scan();
-            graphics.setTooltipForNextFrame(font, java.util.List.of(
-                BuildWand.tr("scan_checked", numbers.format(scan.checked())),
-                BuildWand.tr("scan_occupied", numbers.format(scan.occupied())),
-                BuildWand.tr("scan_invalid", numbers.format(scan.invalid())),
-                BuildWand.tr("scan_empty", numbers.format(scan.empty())),
-                BuildWand.tr("scan_processed", numbers.format(status.processed())),
-                scan.pending() < 0 ? BuildWand.tr("scan_pending_unknown")
-                    : BuildWand.tr("scan_pending", numbers.format(scan.pending())))
-                .stream().map(Component::getVisualOrderText).toList(), mouseX, mouseY);
+            var pending = scan.pending() < 0 ? BuildWand.tr("scan_pending_unknown")
+                : BuildWand.tr(status.undo() ? "undo_pending" : "scan_pending", numbers.format(scan.pending()));
+            var lines = new java.util.ArrayList<Component>();
+            lines.add(BuildWand.tr("scan_checked", numbers.format(scan.checked())));
+            lines.add(BuildWand.tr(status.undo() ? "undo_restored" : "scan_processed", numbers.format(status.processed())));
+            if (!status.undo()) {
+                lines.add(BuildWand.tr("scan_occupied", numbers.format(scan.occupied())));
+                lines.add(BuildWand.tr("scan_empty", numbers.format(scan.empty())));
+            }
+            lines.add(BuildWand.tr("scan_invalid", numbers.format(scan.invalid())));
+            lines.add(BuildWand.tr("scan_failed", numbers.format(scan.failed())));
+            lines.add(pending);
+            graphics.setTooltipForNextFrame(font, lines.stream().map(Component::getVisualOrderText).toList(), mouseX, mouseY);
         }
     }
 

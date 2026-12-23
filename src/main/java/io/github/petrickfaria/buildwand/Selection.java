@@ -13,6 +13,7 @@ import java.util.ArrayDeque;
 import java.util.Iterator;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 final class Selection {
     private Selection() {}
@@ -24,10 +25,16 @@ final class Selection {
 
     static Iterator<BlockPos> positions(Level level, WandSettings settings, BlockPos anchor,
                                         BlockHitResult hit, Direction facing, Consumer<BlockPos> observeSurface) {
+        return positions(level, settings, anchor, hit, facing, observeSurface, null);
+    }
+
+    static Iterator<BlockPos> positions(Level level, WandSettings settings, BlockPos anchor,
+                                        BlockHitResult hit, Direction facing, Consumer<BlockPos> observeSurface,
+                                        Predicate<BlockPos> loadSurface) {
         boolean place = settings.operation() == Operation.PLACE;
         BlockPos end = hit.getBlockPos();
         return switch (settings.mode()) {
-            case AREA -> new Surface(level, end, hit.getDirection(), place, observeSurface);
+            case AREA -> new Surface(level, end, hit.getDirection(), place, observeSurface, loadSurface);
             case DIRECTION -> line(hit, facing, place, settings.length()).iterator();
             default -> {
                 Footprint footprint = footprint(level, settings, anchor, end);
@@ -212,14 +219,16 @@ final class Selection {
         private final boolean place;
         private final Block block;
         private final Consumer<BlockPos> observe;
+        private final Predicate<BlockPos> load;
         private final LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
         private final LongOpenHashSet visited = new LongOpenHashSet();
 
-        Surface(Level level, BlockPos start, Direction face, boolean place, Consumer<BlockPos> observe) {
+        Surface(Level level, BlockPos start, Direction face, boolean place, Consumer<BlockPos> observe, Predicate<BlockPos> load) {
             this.level = level;
             this.face = face;
             this.place = place;
             this.observe = observe;
+            this.load = load;
             this.block = level.getBlockState(start).getBlock();
             queue.enqueue(start.asLong());
             visited.add(start.asLong());
@@ -228,14 +237,27 @@ final class Selection {
         @Override public boolean hasNext() { return !queue.isEmpty(); }
 
         @Override public BlockPos next() {
-            BlockPos pos = BlockPos.of(queue.dequeueLong());
+            BlockPos pos = BlockPos.of(queue.firstLong());
             if (observe != null) observe.accept(pos);
-            if (level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos) || !level.getWorldBorder().isWithinBounds(pos)) return null;
+            if (level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) {
+                queue.dequeueLong();
+                return null;
+            }
+            if (!ready(pos)) {
+                if (load == null) queue.dequeueLong();
+                return null;
+            }
             var state = level.getBlockState(pos);
             BlockPos front = pos.relative(face);
-            if (observe != null && state.is(block)) observe.accept(front);
-            if (!state.is(block) || !level.isOutsideBuildHeight(front) && !level.hasChunkAt(front)
-                || !Block.shouldRenderFace(state, level.getBlockState(front), face)) return null;
+            if (state.is(block) && !level.isOutsideBuildHeight(front)) {
+                if (observe != null) observe.accept(front);
+                if (!ready(front)) {
+                    if (load == null) queue.dequeueLong();
+                    return null;
+                }
+            }
+            queue.dequeueLong();
+            if (!state.is(block) || !Block.shouldRenderFace(state, level.getBlockState(front), face)) return null;
             for (int[] offset : NEIGHBORS) {
                 int a = offset[0], b = offset[1];
                 long neighbor = switch (face.getAxis()) {
@@ -245,7 +267,11 @@ final class Selection {
                 };
                 if (visited.add(neighbor)) queue.enqueue(neighbor);
             }
-            return place ? pos.relative(face) : pos;
+            return place ? front : pos;
+        }
+
+        private boolean ready(BlockPos pos) {
+            return load == null ? level.hasChunkAt(pos) : load.test(pos);
         }
     }
 

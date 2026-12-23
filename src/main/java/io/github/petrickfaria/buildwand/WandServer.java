@@ -6,9 +6,6 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.nbt.Tag;
-import net.minecraft.nbt.NbtOps;
-import net.minecraft.resources.RegistryOps;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
@@ -33,7 +30,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.ExplosionEvent;
-import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.bus.api.EventPriority;
 import net.minecraft.util.TriState;
 import net.minecraft.world.SimpleContainer;
@@ -48,7 +45,6 @@ import java.util.UUID;
 
 final class WandServer {
     private static final int MAX_ACTIVE = 4;
-    private static final int MAX_HISTORIES = 4;
     private static final int MAX_BLOCKS_PER_TICK = 128;
     private static final int MAX_PROBES_PER_TICK = 2_048;
     private static final long TICK_BUDGET_NS = 4_000_000;
@@ -64,7 +60,7 @@ final class WandServer {
         NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerChangedDimensionEvent.class, WandServer::dimensionChanged);
         NeoForge.EVENT_BUS.addListener(PlayerEvent.Clone.class, WandServer::respawned);
         NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerLoggedOutEvent.class, WandServer::logout);
-        NeoForge.EVENT_BUS.addListener(ServerStoppedEvent.class, WandServer::stopped);
+        NeoForge.EVENT_BUS.addListener(ServerStoppingEvent.class, WandServer::stopped);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, BlockEvent.BreakEvent.class, WandServer::externalBreak);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, BlockEvent.EntityPlaceEvent.class, WandServer::externalPlace);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, BlockEvent.EntityMultiPlaceEvent.class, WandServer::externalPlace);
@@ -113,8 +109,7 @@ final class WandServer {
         }
         WandItem.Anchor.clear(wand);
         BlockPos first = anchor == null ? hit.getBlockPos() : anchor.pos();
-        Iterator<BlockPos> positions = Selection.positions(level, settings, first, hit, player.getDirection());
-        enqueue(new Build(player, wand, tier.capacity, settings, material, hit, positions));
+        enqueue(new Build(player, wand, tier.capacity, settings, material, first, hit));
     }
 
     private static boolean reachable(ServerPlayer player, BlockPos pos) {
@@ -128,13 +123,16 @@ final class WandServer {
 
     static boolean available(ServerPlayer player, BlockPos pos) {
         ServerLevel level = player.level();
-        return !level.isOutsideBuildHeight(pos) && level.getWorldBorder().isWithinBounds(pos)
-            && level.hasChunkAt(pos) && level.mayInteract(player, pos);
+        return inWorld(level, pos) && level.hasChunkAt(pos) && level.mayInteract(player, pos);
+    }
+
+    private static boolean inWorld(ServerLevel level, BlockPos pos) {
+        return !level.isOutsideBuildHeight(pos) && level.getWorldBorder().isWithinBounds(pos);
     }
 
     static void cancel(ServerPlayer player) {
         Work work = ACTIVE.remove(player.getUUID());
-        if (work != null) work.finish(Stop.CANCELLED);
+        if (work != null) work.end(Stop.CANCELLED);
     }
 
     private static boolean canQueue(ServerPlayer player) {
@@ -154,13 +152,16 @@ final class WandServer {
         work.reportProgress();
     }
 
-    record Scan(int checked, int occupied, int invalid, int empty, int pending) {
-        static final Scan NONE = new Scan(0, 0, 0, 0, -1);
+    record Scan(int checked, int occupied, int invalid, int empty, int pending, int failed) {
+        static final Scan NONE = new Scan(0, 0, 0, 0, -1, 0);
     }
 
     record Progress(boolean undo, int processed, int target, Scan scan) {
         static final Progress IDLE = new Progress(false, 0, 0, Scan.NONE);
-        int percentage() { return target == 0 ? 0 : Math.min(100, (int) ((long) processed * 100 / target)); }
+        int percentage() {
+            int progress = undo ? scan.checked : processed;
+            return target == 0 ? 0 : Math.min(100, (int) ((long) progress * 100 / target));
+        }
     }
 
     static Progress progress(ServerPlayer player) {
@@ -211,7 +212,7 @@ final class WandServer {
                 LogUtils.getLogger().error("MagicBuildWand operation halted", error);
                 stop = Stop.FAILED;
             }
-            if (stop != null) job.finish(stop);
+            if (stop != null) job.end(stop);
             else {
                 ACTIVE.put(id, job);
                 job.tickProgress();
@@ -240,11 +241,14 @@ final class WandServer {
     public static void logout(PlayerEvent.PlayerLoggedOutEvent event) {
         UUID id = event.getEntity().getUUID();
         Work job = ACTIVE.remove(id);
-        if (job instanceof Build build) build.releaseWand();
-        HISTORY.remove(id);
+        if (job != null) job.end(Stop.CANCELLED);
     }
 
-    public static void stopped(ServerStoppedEvent event) {
+    public static void stopped(ServerStoppingEvent event) {
+        for (Work job : ACTIVE.values()) {
+            job.chunks.close();
+            if (job instanceof Build build) build.releaseWand();
+        }
         ACTIVE.clear();
         HISTORY.clear();
     }
@@ -280,7 +284,7 @@ final class WandServer {
 
     enum Stop {
         COMPLETE("completed"), CAPACITY("stop_capacity"), MATERIALS("stop_materials"),
-        DURABILITY("stop_durability"), UNLOADED("stop_unloaded"), FULL("already_full"),
+        DURABILITY("stop_durability"), CHUNK_TIMEOUT("stop_chunk_timeout"), FULL("already_full"),
         WAND_UNAVAILABLE("stop_wand_unavailable"), INVALID("stop_invalid"), FAILED("stop_failed"), CANCELLED("cancelled");
 
         final String message;
@@ -294,21 +298,20 @@ final class WandServer {
     }
 
     private static void remember(ServerPlayer player, History history) {
-        UUID id = player.getUUID();
-        HISTORY.remove(id);
-        while (HISTORY.size() >= MAX_HISTORIES) HISTORY.remove(HISTORY.keySet().iterator().next());
-        HISTORY.put(id, history);
+        HISTORY.put(player.getUUID(), history);
     }
 
     private abstract static class Work {
         final ServerPlayer player;
         final History history;
+        final WandChunks chunks;
         long nextReport;
         long lastWorldTick;
 
         Work(ServerPlayer player, History history) {
             this.player = player;
             this.history = history;
+            chunks = new WandChunks(history.level);
             lastWorldTick = history.level.getLevelData().getGameTime();
         }
 
@@ -325,13 +328,20 @@ final class WandServer {
 
         void reportProgress() {
             Progress status = progress();
-            say(player, status.undo ? "progress_undo" : "progress_build",
-                status.processed, status.target, status.percentage());
+            Scan scan = status.scan;
+            long ignored = status.undo ? scan.invalid : (long) scan.occupied + scan.invalid;
+            say(player, scan.pending < 0 ? "progress_counts_unknown" : status.undo ? "progress_undo_counts" : "progress_counts",
+                status.processed, ignored, scan.failed, scan.pending);
             nextReport = history.level.getLevelData().getGameTime() + 20;
         }
 
         void tickProgress() {
             if (history.level.getLevelData().getGameTime() >= nextReport) reportProgress();
+        }
+
+        final void end(Stop stop) {
+            chunks.close();
+            finish(stop);
         }
 
         abstract Progress progress();
@@ -340,7 +350,7 @@ final class WandServer {
     }
 
     private static final class Build extends Work {
-        final UUID id = UUID.randomUUID();
+        final UUID id;
         final ItemStack originalWand;
         final int capacity;
         final WandSettings settings;
@@ -351,16 +361,18 @@ final class WandServer {
         final Iterator<BlockPos> positions;
         final int target;
         final int selectionBound;
-        boolean skippedUnloaded;
+        BlockPos pendingPos;
         int checked;
         int occupied;
         int invalid;
         int empty;
+        int failed;
         int processed;
 
         Build(ServerPlayer player, ItemStack wand, int capacity, WandSettings settings, ItemStack material,
-              BlockHitResult hit, Iterator<BlockPos> positions) {
+              BlockPos first, BlockHitResult hit) {
             super(player, new History(player.level(), player.isCreative(), material));
+            this.id = history.id;
             this.originalWand = wand;
             this.capacity = capacity;
             this.settings = settings;
@@ -369,7 +381,7 @@ final class WandServer {
                 ? Materials.destructionFilter(player.getOffhandItem()) : null;
             this.hit = hit;
             this.orientation = Materials.Orientation.capture(player);
-            this.positions = positions;
+            positions = Selection.positions(history.level, settings, first, hit, orientation.horizontal(), null, chunks::ready);
             int budget = Materials.batchLimit(player, wand, capacity, material);
             this.selectionBound = settings.mode() == ShapeMode.AREA ? -1
                 : Selection.targetUpperBound(positions, settings, Integer.MAX_VALUE);
@@ -380,7 +392,7 @@ final class WandServer {
         @Override Progress progress() {
             int pending = selectionBound < 0 ? -1 : Math.max(0, selectionBound - checked);
             return new Progress(false, processed, Math.max(target, processed),
-                new Scan(checked, occupied, invalid, empty, pending));
+                new Scan(checked, occupied, invalid, empty, pending, failed));
         }
 
         private ItemStack findWand() {
@@ -413,26 +425,28 @@ final class WandServer {
             ItemStack source = ItemStack.EMPTY;
             int successes = 0;
             for (int probes = 0; probes < maxProbes && successes < maxBlocks && System.nanoTime() < deadline; probes++) {
-                if (!positions.hasNext()) return scanComplete();
+                chunks.newProbe();
+                if (pendingPos == null) {
+                    if (!positions.hasNext()) return scanComplete();
+                    pendingPos = positions.next();
+                    if (chunks.waiting()) return chunks.timedOut() ? Stop.CHUNK_TIMEOUT : null;
+                    if (pendingPos == null) continue;
+                }
 
-                BlockPos pos = positions.next();
-                if (pos == null) continue;
+                BlockPos pos = pendingPos;
+                if (!inWorld(history.level, pos) || !history.level.mayInteract(player, pos)) {
+                    pendingPos = null;
+                    if (checked < Integer.MAX_VALUE) checked++;
+                    if (invalid < Integer.MAX_VALUE) invalid++;
+                    continue;
+                }
+                if (!chunks.ready(pos)) return chunks.timedOut() ? Stop.CHUNK_TIMEOUT : null;
+                pendingPos = null;
                 if (checked < Integer.MAX_VALUE) checked++;
-                if (!history.level.hasChunkAt(pos)) {
-                    skippedUnloaded = true;
-                    // A skipped run is unknown until its chunk is loaded. Count only the position inspected.
-                    if (invalid < Integer.MAX_VALUE) invalid++;
-                    Selection.skipUnloadedRun(positions, pos);
-                    continue;
-                }
                 BlockState before = history.level.getBlockState(pos);
-                if (!before.isAir() && (settings.operation() == Operation.PLACE
-                    || !Materials.matchesDestructionFilter(before, destructionFilter))) {
-                    if (occupied < Integer.MAX_VALUE) occupied++;
-                    continue;
-                }
-                if (!available(player, pos)) {
-                    if (invalid < Integer.MAX_VALUE) invalid++;
+                if (!Materials.canTarget(settings.operation(), before, destructionFilter)) {
+                    if (!before.isAir() && occupied < Integer.MAX_VALUE) occupied++;
+                    else if (invalid < Integer.MAX_VALUE) invalid++;
                     continue;
                 }
                 if (before.isAir() && empty < Integer.MAX_VALUE) empty++;
@@ -446,17 +460,16 @@ final class WandServer {
 
                 if (apply(wand, pos, before, source, tools)) {
                     successes++;
-                    processed++;
                     stop = exhausted(capacity, processed, durabilityBudget(wand));
                     if (stop != null) return stop;
-                } else if (invalid < Integer.MAX_VALUE) invalid++;
+                } else if (failed < Integer.MAX_VALUE) failed++;
             }
-            return positions.hasNext() ? null : scanComplete();
+            return pendingPos != null || positions.hasNext() ? null : scanComplete();
         }
 
         private Stop scanComplete() {
-            if (skippedUnloaded) return Stop.UNLOADED;
-            if (settings.operation() == Operation.PLACE && occupied > 0 && processed == 0 && empty == 0 && invalid == 0) {
+            if (settings.operation() == Operation.PLACE && occupied > 0 && processed == 0
+                && empty == 0 && invalid == 0 && failed == 0) {
                 return Stop.FULL;
             }
             return Stop.COMPLETE;
@@ -470,7 +483,6 @@ final class WandServer {
             ServerLevel level = history.level;
             boolean place = settings.operation() != Operation.DESTROY;
             boolean destroy = settings.operation() != Operation.PLACE;
-            if (!Materials.canTarget(settings.operation(), before, destructionFilter)) return false;
             if (destroy && !history.creative && before.getDestroySpeed(level, pos) < 0) return false;
 
             int slot = destroy && !history.creative ? Materials.tool(tools, before, level, pos) : -1;
@@ -490,9 +502,13 @@ final class WandServer {
             int xp = drops.experience();
             List<ItemStack> loot = drops.items();
             if (place && !history.creative && !Materials.matches(source, material)) return false;
+            int bundle = history.bundle(loot);
             if (!changeBlock(player, pos, before, context, Blocks.AIR.defaultBlockState(), hit.getDirection(),
                 destroy ? null : predicted)) return false;
 
+            history.add(pos, before, level.getBlockState(pos), bundle, drops.experience());
+            // Keep the committed change even if a tool or mod callback fails during compensation.
+            processed++;
             invalidate(level, pos, history);
             if (!history.creative) {
                 if (place) source.shrink(1);
@@ -501,7 +517,6 @@ final class WandServer {
                 for (ItemStack item : loot) Materials.give(player, item);
                 if (xp > 0) Experience.change(player, xp);
             }
-            history.add(pos, before, level.getBlockState(pos), loot, drops.experience());
             return true;
         }
 
@@ -527,63 +542,76 @@ final class WandServer {
                 history.undoCursor = history.positions.size() - 1;
                 remember(player, history);
             }
-            String key = stop == Stop.COMPLETE && processed == 0 ? "nothing" : stop.message;
-            say(player, key, processed);
-            if (player.containerMenu instanceof WandMenu) player.sendSystemMessage(BuildWand.tr(key, processed));
+            String key = stop != Stop.COMPLETE ? stop.message
+                : failed > 0 ? "completed_with_failures" : processed == 0 ? "nothing" : stop.message;
+            var result = BuildWand.tr(key, processed, (long) invalid + occupied, failed);
+            player.displayClientMessage(result, true);
+            if (player.containerMenu instanceof WandMenu) player.sendSystemMessage(result);
         }
     }
 
+    private enum Restore { RESTORED, SKIPPED, FAILED }
+
     private static final class Undo extends Work {
-        final int target;
         int cursor;
-        int restored;
-        int skipped;
 
         Undo(ServerPlayer player, History history) {
             super(player, history);
             cursor = history.undoCursor;
-            target = cursor + 1;
         }
 
-        @Override Progress progress() { return new Progress(true, target - cursor - 1, target, Scan.NONE); }
+        @Override Progress progress() {
+            int target = history.positions.size();
+            return new Progress(true, history.undoRestored, target,
+                new Scan(target - cursor - 1, 0, history.undoSkipped, 0, cursor + 1, history.undoFailed));
+        }
 
         @Override Stop step(long deadline, int maxBlocks, int maxProbes) {
             int work = 0;
             while (cursor >= 0 && work++ < maxBlocks && System.nanoTime() < deadline) {
-                if (restore(cursor)) restored++;
-                else skipped++;
+                BlockPos pos = BlockPos.of(history.positions.getLong(cursor));
+                if (history.after.getInt(cursor) < 0 || !inWorld(history.level, pos)
+                    || !history.level.mayInteract(player, pos)) {
+                    history.undoSkipped++;
+                    cursor--;
+                    continue;
+                }
+                if (!chunks.ready(pos)) return chunks.timedOut() ? Stop.CHUNK_TIMEOUT : null;
+                Restore result = restore(cursor, pos);
+                switch (result) {
+                    case RESTORED -> history.undoRestored++;
+                    case SKIPPED -> history.undoSkipped++;
+                    case FAILED -> history.undoFailed++;
+                }
                 cursor--;
             }
             return cursor < 0 ? Stop.COMPLETE : null;
         }
 
-        private boolean restore(int index) {
-            if (history.after.getInt(index) < 0) return false;
-            BlockPos pos = BlockPos.of(history.positions.getLong(index));
-            if (!available(player, pos)) return false;
+        private Restore restore(int index, BlockPos pos) {
             ServerLevel level = history.level;
             BlockState current = level.getBlockState(pos);
-            if (Block.getId(current) != history.after.getInt(index) || !Materials.supported(current)) return false;
+            if (Block.getId(current) != history.after.getInt(index) || !Materials.supported(current)) return Restore.SKIPPED;
             BlockState before = Block.stateById(history.before.getInt(index));
-            List<ItemStack> drops = history.loot.get(history.dropTable.getInt(index));
+            List<ItemStack> drops = history.loot.get(history.dropTable.getInt(index)).items;
             int xp = history.xp.getInt(index);
             if (!history.creative) {
-                if (Experience.available(player) < xp) return false;
+                if (Experience.available(player) < xp) return Restore.FAILED;
                 for (ItemStack drop : drops) {
-                    if (Materials.count(player, drop) < drop.getCount()) return false;
+                    if (Materials.count(player, drop) < drop.getCount()) return Restore.FAILED;
                 }
             }
             if (!before.isAir() && (!before.canSurvive(level, pos)
-                || !level.isUnobstructed(before, pos, net.minecraft.world.phys.shapes.CollisionContext.of(player)))) return false;
-            if (!current.isAir() && !allowBreak(player, pos, ItemStack.EMPTY, current)) return false;
-            if (!changeBlock(player, pos, current, null, before, Direction.UP, null)) return false;
+                || !level.isUnobstructed(before, pos, net.minecraft.world.phys.shapes.CollisionContext.of(player)))) return Restore.FAILED;
+            if (!current.isAir() && !allowBreak(player, pos, ItemStack.EMPTY, current)) return Restore.FAILED;
+            if (!changeBlock(player, pos, current, null, before, Direction.UP, null)) return Restore.FAILED;
             invalidate(level, pos, history);
             if (!history.creative) {
                 for (ItemStack drop : drops) Materials.take(player, drop, drop.getCount());
                 if (xp > 0) Experience.change(player, -xp);
                 if (!current.isAir()) Materials.give(player, history.material);
             }
-            return true;
+            return Restore.RESTORED;
         }
 
         @Override void finish(Stop stop) {
@@ -591,8 +619,8 @@ final class WandServer {
                 history.undoCursor = cursor;
                 remember(player, history);
             }
-            if (stop == Stop.COMPLETE) say(player, "undo_done", restored, skipped);
-            else say(player, stop.message, restored);
+            if (stop == Stop.COMPLETE) say(player, "undo_done", history.undoRestored, history.undoSkipped, history.undoFailed);
+            else say(player, stop.message, history.undoRestored, history.undoSkipped, history.undoFailed);
         }
     }
 
@@ -679,41 +707,62 @@ final class WandServer {
         }
     }
 
+    private record LootBundle(List<ItemStack> items) {
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof LootBundle bundle) || items.size() != bundle.items.size()) return false;
+            for (int i = 0; i < items.size(); i++) {
+                if (!ItemStack.matches(items.get(i), bundle.items.get(i))) return false;
+            }
+            return true;
+        }
+
+        @Override public int hashCode() {
+            int hash = 1;
+            for (ItemStack stack : items) {
+                hash = 31 * hash + ItemStack.hashItemAndComponents(stack);
+                hash = 31 * hash + stack.getCount();
+            }
+            return hash;
+        }
+    }
+
     private static final class History {
+        final UUID id = UUID.randomUUID();
         final ServerLevel level;
         final boolean creative;
         final ItemStack material;
         int undoCursor = -1;
+        int undoRestored;
+        int undoSkipped;
+        int undoFailed;
         final LongArrayList positions = new LongArrayList();
         final IntArrayList before = new IntArrayList();
         final IntArrayList after = new IntArrayList();
         final IntArrayList xp = new IntArrayList();
         final IntArrayList dropTable = new IntArrayList();
         final Long2IntOpenHashMap index = new Long2IntOpenHashMap();
-        final List<List<ItemStack>> loot = new ArrayList<>();
-        final Map<List<Tag>, Integer> palette = new HashMap<>();
-        final RegistryOps<Tag> lootOps;
+        final List<LootBundle> loot = new ArrayList<>();
+        final Map<LootBundle, Integer> palette = new HashMap<>();
 
         History(ServerLevel level, boolean creative, ItemStack material) {
             this.level = level;
             this.creative = creative;
             this.material = material;
-            lootOps = RegistryOps.create(NbtOps.INSTANCE, level.registryAccess());
             index.defaultReturnValue(-1);
+            bundle(List.of());
         }
 
-        void add(BlockPos pos, BlockState old, BlockState current, List<ItemStack> drops, int experience) {
+        int bundle(List<ItemStack> drops) {
+            if (drops.isEmpty() && !loot.isEmpty()) return 0;
+            return palette.computeIfAbsent(new LootBundle(drops), key -> {
+                int ordinal = loot.size();
+                loot.add(key);
+                return ordinal;
+            });
+        }
+
+        void add(BlockPos pos, BlockState old, BlockState current, int bundle, int experience) {
             if (old == current) return;
-            List<Tag> encoded = drops.isEmpty() ? List.of()
-                : drops.stream().map(stack -> ItemStack.CODEC.encodeStart(lootOps, stack).getOrThrow()).toList();
-            int bundle = palette.getOrDefault(encoded, -1);
-            if (bundle < 0) {
-                // Bound the retained data from mods that generate uniquely tagged loot.
-                if (loot.size() >= 8192) return;
-                bundle = loot.size();
-                loot.add(drops);
-                palette.put(encoded, bundle);
-            }
             index.put(pos.asLong(), positions.size());
             positions.add(pos.asLong());
             before.add(Block.getId(old));

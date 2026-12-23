@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:netherite_capacity",
+  "structure": "buildwand:empty",
+  "function": "buildwand:new_wand_defaults_and_legacy_settings",
+  "max_ticks": 100
+}

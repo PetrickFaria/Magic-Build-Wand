@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:hollow_sphere",
+  "structure": "buildwand:empty",
+  "function": "buildwand:giant_shapes_across_unloaded_chunks_and_undo",
+  "max_ticks": 180000
+}
