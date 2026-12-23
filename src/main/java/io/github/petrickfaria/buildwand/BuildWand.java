@@ -7,13 +7,13 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
-import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
-import net.minecraftforge.common.extensions.IForgeMenuType;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
-import net.minecraftforge.registries.DeferredRegister;
-import net.minecraftforge.registries.ForgeRegistries;
-import net.minecraftforge.registries.RegistryObject;
+import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.common.extensions.IMenuTypeExtension;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.registries.DeferredRegister;
+import net.neoforged.neoforge.registries.DeferredHolder;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -24,10 +24,10 @@ public final class BuildWand {
     static final String NAME = "MagicBuildWand";
     private static final ResourceKey<CreativeModeTab> TOOLS_TAB = ResourceKey.create(Registries.CREATIVE_MODE_TAB,
         Identifier.withDefaultNamespace("tools_and_utilities"));
-    private static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, ID);
-    private static final DeferredRegister<MenuType<?>> MENUS = DeferredRegister.create(ForgeRegistries.MENU_TYPES, ID);
-    static final Map<String, RegistryObject<Item>> WANDS = new LinkedHashMap<>();
-    static final RegistryObject<MenuType<WandMenu>> MENU = MENUS.register("wand", () -> IForgeMenuType.create(WandMenu::client));
+    private static final DeferredRegister<Item> ITEMS = DeferredRegister.create(Registries.ITEM, ID);
+    private static final DeferredRegister<MenuType<?>> MENUS = DeferredRegister.create(Registries.MENU, ID);
+    static final Map<String, DeferredHolder<Item, Item>> WANDS = new LinkedHashMap<>();
+    static final DeferredHolder<MenuType<?>, MenuType<WandMenu>> MENU = MENUS.register("wand", () -> IMenuTypeExtension.create(WandMenu::client));
 
     static {
         tier("wooden", 250, 25, 0xD8AE82);
@@ -42,16 +42,15 @@ public final class BuildWand {
     private static void tier(String name, int capacity, int legacyCapacity, int outlineColor) {
         String path = name + "_build_wand";
         WANDS.put(name, ITEMS.register(path,
-            () -> new WandItem(new Item.Properties().setId(ITEMS.key(path)), capacity, legacyCapacity, outlineColor)));
+            () -> new WandItem(new Item.Properties().setId(ResourceKey.create(Registries.ITEM, id(path))), capacity, legacyCapacity, outlineColor)));
     }
 
-    public BuildWand(FMLJavaModLoadingContext context) {
-        var modBus = context.getModBusGroup();
+    public BuildWand(IEventBus modBus) {
         ITEMS.register(modBus);
         MENUS.register(modBus);
-        WandNetwork.register();
+        modBus.addListener(RegisterPayloadHandlersEvent.class, WandNetwork::register);
         WandServer.register();
-        BuildCreativeModeTabContentsEvent.BUS.addListener(event -> {
+        modBus.addListener(BuildCreativeModeTabContentsEvent.class, event -> {
             if (event.getTabKey() == TOOLS_TAB) {
                 WANDS.values().forEach(wand -> event.accept(wand.get()));
             }

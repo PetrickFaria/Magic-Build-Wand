@@ -1,31 +1,23 @@
-// This is a minimal setup of a Forge mod workspace.
-// For complex examples (including AccessTransformers, Jar-in-Jar, and Mixin), see our examples repository.
-// https://github.com/MinecraftForge/MDKExamples
-
 plugins {
-    id 'java'
-    id 'idea'
-    id 'eclipse'
-    id 'net.minecraftforge.gradle' version '[7.0.3,8)'
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.151'
 }
 
-version = '1.0.10'
+version = '1.0.11'
 group = 'io.github.petrickfaria.buildwand'
 base.archivesName = 'MagicBuildWand'
 
 def minecraftVersion = '1.21.11'
-def forgeVersion = '61.2.6'
+def neoForgeVersion = '21.11.48'
 def javaVersion = 21
-def forgeMajor = forgeVersion.tokenize('.')[0].toInteger()
 def modMetadata = [modVersion: version, minecraftVersion: minecraftVersion,
-                   forgeVersion: forgeVersion, loaderRange: "[${forgeMajor},${forgeMajor + 1})"]
+                   neoForgeVersion: neoForgeVersion]
 
-// Mojang ships Java 21 to end users in 1.20.5+, so your mod should target Java 21.
 java.toolchain.languageVersion = JavaLanguageVersion.of(javaVersion)
 
 tasks.named('processResources') {
     inputs.properties(modMetadata)
-    filesMatching('META-INF/mods.toml') { expand(modMetadata) }
+    filesMatching('META-INF/neoforge.mods.toml') { expand(modMetadata) }
 }
 
 sourceSets {
@@ -35,64 +27,34 @@ sourceSets {
     }
 }
 
-tasks.named('compileGameTestJava', JavaCompile) {
-    // ForgeGradle merges the Java and resource output directories.
-    classpath += files(tasks.named('compileJava', JavaCompile).flatMap { it.destinationDirectory })
-}
-
-minecraft {
-    mappings channel: 'official', version: minecraftVersion
-
+neoForge {
+    version = neoForgeVersion
+    mods {
+        buildwand {
+            sourceSet sourceSets.main
+        }
+        buildwandTestRuntime {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.gameTest
+        }
+    }
     runs {
-        configureEach {
-            workingDir = layout.projectDirectory.dir('run')
-
-            systemProperty 'eventbus.api.strictRuntimeChecks', 'true'
+        client {
+            client()
+            loadedMods = [mods.buildwand]
         }
-
-        register('client')
-
-        register('server') {
-            args '--nogui'
+        server {
+            server()
+            programArgument '--nogui'
+            loadedMods = [mods.buildwand]
         }
-
-        register('gameTestServer') {
-            workingDir = layout.projectDirectory.dir('run-gametest')
-            args '--tests', 'buildwand:*', '--report', 'buildwand-tests.xml'
-        }
-    }
-}
-
-// Forge discovers the mod from its classpath root. Overlay the test classes
-// and data in a separate directory so the published mod never includes them.
-def mainClasses = tasks.named('compileJava', JavaCompile).flatMap { it.destinationDirectory }
-def gameTestClassesDir = tasks.named('compileGameTestJava', JavaCompile).flatMap { it.destinationDirectory }
-def gameTestMod = tasks.register('prepareGameTestMod', Sync) {
-    dependsOn 'classes', 'gameTestClasses'
-    from sourceSets.main.output, sourceSets.gameTest.output, mainClasses, gameTestClassesDir
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    into layout.buildDirectory.dir('gameTestMod')
-}
-tasks.withType(JavaExec).configureEach {
-    if (name == 'runGameTestServer') {
-        dependsOn gameTestMod
-        doFirst {
-            classpath = classpath - files(sourceSets.main.output, mainClasses, sourceSets.gameTest.output, gameTestClassesDir)
-            classpath += files(gameTestMod.map { it.destinationDir })
+        gameTestServer {
+            type = 'gameTestServer'
+            loadedMods = [mods.buildwandTestRuntime]
+            gameDirectory = file('run-gametest')
+            programArguments.addAll '--tests', 'buildwand:*', '--report', 'buildwand-tests.xml'
         }
     }
-}
-
-repositories {
-    minecraft.mavenizer(it) // In Kotlin, it = this
-    maven fg.forgeMaven
-    maven fg.minecraftLibsMaven
-    mavenCentral()
-}
-
-dependencies {
-    implementation minecraft.dependency("net.minecraftforge:forge:${minecraftVersion}-${forgeVersion}")
-    annotationProcessor 'net.minecraftforge:eventbus-validator:7.0.5'
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -129,23 +91,23 @@ tasks.register('verifySprites') {
 }
 
 def releaseJar = tasks.named('jar', Jar) {
-    archiveClassifier = "MC${minecraftVersion}-Forge${forgeVersion}"
+    archiveClassifier = "MC${minecraftVersion}-NeoForge${neoForgeVersion}"
     mustRunAfter 'verifySprites'
 }
 
 tasks.register('verifyReleaseJar') {
     dependsOn releaseJar
     inputs.file(releaseJar.flatMap { it.archiveFile })
-    inputs.dir(mainClasses)
+    inputs.files(sourceSets.main.output.classesDirs)
     doLast {
         def artifact = releaseJar.get().archiveFile.get().asFile
-        def classes = mainClasses.get().asFile
+        def classes = sourceSets.main.output.classesDirs.singleFile
         new java.util.zip.ZipFile(artifact).withCloseable { zip ->
-            def metadata = zip.getInputStream(zip.getEntry('META-INF/mods.toml')).withCloseable {
+            def metadata = zip.getInputStream(zip.getEntry('META-INF/neoforge.mods.toml')).withCloseable {
                 it.getText('UTF-8').readLines()
             }
-            ['modLoader="javafml"', "loaderVersion=\"${modMetadata.loaderRange}\"",
-             "version=\"${version}\"", "versionRange=\"[${forgeVersion}]\"",
+            ['modLoader="javafml"', 'modId="neoforge"',
+             "version=\"${version}\"", "versionRange=\"[${neoForgeVersion}]\"",
              "versionRange=\"[${minecraftVersion}]\""].each { field ->
                 if (!metadata.contains(field.toString())) {
                     throw new GradleException("Unexpected release metadata in ${artifact.name}: ${field}")

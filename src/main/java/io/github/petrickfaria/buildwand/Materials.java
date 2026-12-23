@@ -28,7 +28,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.tags.ItemTags;
-import net.minecraftforge.items.ItemStackHandler;
+import net.minecraft.world.SimpleContainer;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -151,11 +151,11 @@ final class Materials {
             || block instanceof PistonHeadBlock || block instanceof MovingPistonBlock);
     }
 
-    static int tool(ItemStackHandler tools, BlockState state, Level level, BlockPos pos) {
+    static int tool(SimpleContainer tools, BlockState state, Level level, BlockPos pos) {
         int selected = -1;
         float speed = -1;
-        for (int slot = 0; slot < tools.getSlots(); slot++) {
-            ItemStack candidate = tools.getStackInSlot(slot);
+        for (int slot = 0; slot < tools.getContainerSize(); slot++) {
+            ItemStack candidate = tools.getItem(slot);
             if (!WandItem.accepts(candidate) || (state.requiresCorrectToolForDrops() && !candidate.isCorrectToolForDrops(state))) continue;
             if (state.is(BlockTags.MINEABLE_WITH_PICKAXE) && !candidate.is(ItemTags.PICKAXES)) continue;
             if (state.is(BlockTags.MINEABLE_WITH_AXE) && !candidate.is(ItemTags.AXES)) continue;

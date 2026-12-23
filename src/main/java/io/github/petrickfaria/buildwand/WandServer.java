@@ -22,18 +22,21 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraftforge.common.ForgeHooks;
-import net.minecraftforge.common.util.BlockSnapshot;
-import net.minecraftforge.event.ForgeEventFactory;
-import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.entity.player.PlayerEvent;
-import net.minecraftforge.event.entity.player.PlayerInteractEvent;
-import net.minecraftforge.event.level.BlockEvent;
-import net.minecraftforge.event.level.ExplosionEvent;
-import net.minecraftforge.event.server.ServerStoppedEvent;
-import net.minecraftforge.eventbus.api.listener.Priority;
-import net.minecraftforge.common.util.Result;
-import net.minecraftforge.items.ItemStackHandler;
+import net.neoforged.neoforge.common.CommonHooks;
+import net.neoforged.neoforge.common.util.BlockSnapshot;
+import net.neoforged.neoforge.event.EventHooks;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.neoforged.neoforge.event.level.BlockDropsEvent;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
+import net.neoforged.neoforge.event.level.ExplosionEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.bus.api.EventPriority;
+import net.minecraft.util.TriState;
+import net.minecraft.world.SimpleContainer;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -56,16 +59,16 @@ final class WandServer {
     private WandServer() {}
 
     static void register() {
-        PlayerInteractEvent.RightClickBlock.BUS.addListener(Priority.LOWEST, WandServer::rightClick);
-        TickEvent.ServerTickEvent.Post.BUS.addListener(WandServer::tick);
-        PlayerEvent.PlayerChangedDimensionEvent.BUS.addListener(WandServer::dimensionChanged);
-        PlayerEvent.Clone.BUS.addListener(WandServer::respawned);
-        PlayerEvent.PlayerLoggedOutEvent.BUS.addListener(WandServer::logout);
-        ServerStoppedEvent.BUS.addListener(WandServer::stopped);
-        BlockEvent.BreakEvent.BUS.addListener(Priority.LOWEST, WandServer::externalBreak);
-        BlockEvent.EntityPlaceEvent.BUS.addListener(Priority.LOWEST, WandServer::externalPlace);
-        BlockEvent.EntityMultiPlaceEvent.BUS.addListener(Priority.LOWEST, WandServer::externalPlace);
-        ExplosionEvent.Detonate.BUS.addListener(Priority.LOWEST, WandServer::explosion);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, PlayerInteractEvent.RightClickBlock.class, WandServer::rightClick);
+        NeoForge.EVENT_BUS.addListener(ServerTickEvent.Post.class, WandServer::tick);
+        NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerChangedDimensionEvent.class, WandServer::dimensionChanged);
+        NeoForge.EVENT_BUS.addListener(PlayerEvent.Clone.class, WandServer::respawned);
+        NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerLoggedOutEvent.class, WandServer::logout);
+        NeoForge.EVENT_BUS.addListener(ServerStoppedEvent.class, WandServer::stopped);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, BlockEvent.BreakEvent.class, WandServer::externalBreak);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, BlockEvent.EntityPlaceEvent.class, WandServer::externalPlace);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, BlockEvent.EntityMultiPlaceEvent.class, WandServer::externalPlace);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ExplosionEvent.Detonate.class, WandServer::explosion);
     }
 
     static void cancelSelection(ServerPlayer player) {
@@ -187,11 +190,11 @@ final class WandServer {
 
     public static void rightClick(PlayerInteractEvent.RightClickBlock event) {
         if (event.getHand() == InteractionHand.MAIN_HAND && event.getItemStack().getItem() instanceof WandItem) {
-            event.setUseBlock(Result.DENY);
+            event.setUseBlock(TriState.FALSE);
         }
     }
 
-    public static void tick(TickEvent.ServerTickEvent.Post event) {
+    public static void tick(ServerTickEvent.Post event) {
         if (ACTIVE.isEmpty()) return;
         long deadline = System.nanoTime() + TICK_BUDGET_NS;
         int count = ACTIVE.size();
@@ -402,7 +405,7 @@ final class WandServer {
         @Override Stop step(long deadline, int maxBlocks, int maxProbes) {
             ItemStack wand = findWand();
             if (wand.isEmpty()) return Stop.WAND_UNAVAILABLE;
-            ItemStackHandler tools = null;
+            SimpleContainer tools = null;
             if (!history.creative && settings.operation() != Operation.PLACE) {
                 tools = player.containerMenu instanceof WandMenu menu && menu.wand() == wand
                     ? menu.tools() : WandItem.tools(wand, player.level().registryAccess());
@@ -463,7 +466,7 @@ final class WandServer {
             return history.creative ? capacity : WandItem.remaining(wand);
         }
 
-        private boolean apply(ItemStack wand, BlockPos pos, BlockState before, ItemStack source, ItemStackHandler tools) {
+        private boolean apply(ItemStack wand, BlockPos pos, BlockState before, ItemStack source, SimpleContainer tools) {
             ServerLevel level = history.level;
             boolean place = settings.operation() != Operation.DESTROY;
             boolean destroy = settings.operation() != Operation.PLACE;
@@ -472,7 +475,7 @@ final class WandServer {
 
             int slot = destroy && !history.creative ? Materials.tool(tools, before, level, pos) : -1;
             if (destroy && !history.creative && slot < 0) return false;
-            ItemStack tool = slot >= 0 ? tools.getStackInSlot(slot) : ItemStack.EMPTY;
+            ItemStack tool = slot >= 0 ? tools.getItem(slot) : ItemStack.EMPTY;
             var context = place ? Materials.context(player, pos, hit, Materials.one(material), orientation) : null;
             BlockState predicted = null;
             if (place) {
@@ -480,12 +483,12 @@ final class WandServer {
                 if (predicted == null || predicted == before) return false;
             }
 
-            int xp = destroy ? breakEvent(player, pos, tool, before) : 0;
-            if (xp < 0 || level.getBlockState(pos) != before) return false;
-            if (history.creative || !level.getGameRules().get(GameRules.BLOCK_DROPS)) xp = 0;
-            int undoXp = xp;
-            List<ItemStack> loot = destroy && !history.creative && level.getGameRules().get(GameRules.BLOCK_DROPS)
-                ? Materials.totals(Block.getDrops(before, level, pos, null, player, tool)) : List.of();
+            if (destroy && !allowBreak(player, pos, tool, before)) return false;
+            if (level.getBlockState(pos) != before) return false;
+            Drops drops = destroy && !history.creative && level.getGameRules().get(GameRules.BLOCK_DROPS)
+                ? blockDrops(player, pos, before, tool) : Drops.NONE;
+            int xp = drops.experience();
+            List<ItemStack> loot = drops.items();
             if (place && !history.creative && !Materials.matches(source, material)) return false;
             if (!changeBlock(player, pos, before, context, Blocks.AIR.defaultBlockState(), hit.getDirection(),
                 destroy ? null : predicted)) return false;
@@ -498,11 +501,11 @@ final class WandServer {
                 for (ItemStack item : loot) Materials.give(player, item);
                 if (xp > 0) Experience.change(player, xp);
             }
-            history.add(pos, before, level.getBlockState(pos), loot, undoXp);
+            history.add(pos, before, level.getBlockState(pos), loot, drops.experience());
             return true;
         }
 
-        private int wearTool(ItemStackHandler tools, int slot, ItemStack tool, BlockState before, BlockPos pos, int xp) {
+        private int wearTool(SimpleContainer tools, int slot, ItemStack tool, BlockState before, BlockPos pos, int xp) {
             ItemStack used = tool.copy();
             used.mineBlock(history.level, before, pos, player);
             if (!used.isEmpty() && used.isDamaged() && xp > 0
@@ -514,7 +517,7 @@ final class WandServer {
                     xp -= (int) (((long) repairs * xp + potential - 1) / potential);
                 }
             }
-            tools.setStackInSlot(slot, used);
+            tools.setItem(slot, used);
             return xp;
         }
 
@@ -572,7 +575,7 @@ final class WandServer {
             }
             if (!before.isAir() && (!before.canSurvive(level, pos)
                 || !level.isUnobstructed(before, pos, net.minecraft.world.phys.shapes.CollisionContext.of(player)))) return false;
-            if (!current.isAir() && breakEvent(player, pos, ItemStack.EMPTY, current) < 0) return false;
+            if (!current.isAir() && !allowBreak(player, pos, ItemStack.EMPTY, current)) return false;
             if (!changeBlock(player, pos, current, null, before, Direction.UP, null)) return false;
             invalidate(level, pos, history);
             if (!history.creative) {
@@ -593,19 +596,35 @@ final class WandServer {
         }
     }
 
-    private static int breakEvent(ServerPlayer player, BlockPos pos, ItemStack tool, BlockState before) {
+    private static boolean allowBreak(ServerPlayer player, BlockPos pos, ItemStack tool, BlockState before) {
         ServerLevel level = player.level();
-        if (level.getBlockState(pos) != before) return -1;
+        if (level.getBlockState(pos) != before) return false;
         int selected = player.getInventory().getSelectedSlot();
         ItemStack hand = player.getInventory().getItem(selected);
         player.getInventory().setItem(selected, tool.copy());
         POSTING_EVENT.set(true);
         try {
-            return ForgeHooks.onBlockBreakEvent(level, player.gameMode.getGameModeForPlayer(), player, pos);
+            return !CommonHooks.fireBlockBreak(level, player.gameMode.getGameModeForPlayer(), player, pos, before).isCanceled();
         } finally {
             POSTING_EVENT.remove();
             player.getInventory().setItem(selected, hand);
         }
+    }
+
+    private record Drops(List<ItemStack> items, int experience) {
+        private static final Drops NONE = new Drops(List.of(), 0);
+    }
+
+    private static Drops blockDrops(ServerPlayer player, BlockPos pos, BlockState before, ItemStack tool) {
+        ServerLevel level = player.level();
+        var entities = new ArrayList<ItemEntity>();
+        for (ItemStack stack : Block.getDrops(before, level, pos, null, player, tool)) {
+            entities.add(new ItemEntity(level, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, stack));
+        }
+        var event = NeoForge.EVENT_BUS.post(new BlockDropsEvent(level, pos, before, null, entities, player, tool));
+        if (event.isCanceled()) return Drops.NONE;
+        return new Drops(Materials.totals(event.getDrops().stream().map(ItemEntity::getItem).toList()),
+            event.getDroppedExperience());
     }
 
     private static boolean changeBlock(ServerPlayer player, BlockPos pos, BlockState before,
@@ -632,7 +651,7 @@ final class WandServer {
             if (!placed.isAir()) {
                 POSTING_EVENT.set(true);
                 try {
-                    if (ForgeEventFactory.onBlockPlace(player, original, face)) return false;
+                    if (EventHooks.onBlockPlace(player, original, face)) return false;
                 } finally {
                     POSTING_EVENT.remove();
                 }
@@ -651,7 +670,7 @@ final class WandServer {
             if (!committed) {
                 level.restoringBlockSnapshots = true;
                 try {
-                    for (int i = changes.size() - 1; i >= 0; i--) changes.get(i).restore(true, false);
+                    for (int i = changes.size() - 1; i >= 0; i--) changes.get(i).restore(Block.UPDATE_CLIENTS);
                 } finally {
                     level.restoringBlockSnapshots = false;
                 }

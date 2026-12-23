@@ -9,8 +9,7 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
-import net.minecraftforge.items.SlotItemHandler;
-import net.minecraftforge.items.ItemStackHandler;
+import net.minecraft.world.SimpleContainer;
 
 final class WandMenu extends AbstractContainerMenu {
     static final int HOLLOW = 13, SOLID = 14, LESS = 15, MORE = 16, REPAIR = 17, UNDO = 18, CANCEL = 19;
@@ -19,7 +18,7 @@ final class WandMenu extends AbstractContainerMenu {
     private static final int HOTBAR_START = TOOL_COUNT;
     private static final int BUSY = 1, UNDOING = 2, WAND_IN_USE = 4;
     private final int[] progressFields = new int[15];
-    private final ItemStackHandler tools;
+    private final SimpleContainer tools;
     private final Inventory inventory;
     private final int held;
     private final ItemStack original;
@@ -35,9 +34,10 @@ final class WandMenu extends AbstractContainerMenu {
         this.held = held;
         this.server = server;
         original = inventory.getItem(held);
-        tools = server ? WandItem.tools(original, inventory.player.level().registryAccess()) : new ItemStackHandler(TOOL_COUNT);
+        tools = server ? WandItem.tools(original, inventory.player.level().registryAccess()) : new SimpleContainer(TOOL_COUNT);
         for (int i = 0; i < TOOL_COUNT; i++) {
-            addSlot(new SlotItemHandler(tools, i, WandLayout.slotLeft(i) + 3, WandLayout.TOOL_Y + 3) {
+            addSlot(new Slot(tools, i, WandLayout.slotLeft(i) + 3, WandLayout.TOOL_Y + 3) {
+                @Override public int getMaxStackSize() { return 1; }
                 @Override public boolean mayPlace(ItemStack stack) {
                     return !wandInUse() && WandItem.accepts(stack) && super.mayPlace(stack);
                 }
@@ -79,7 +79,7 @@ final class WandMenu extends AbstractContainerMenu {
         }
     }
 
-    ItemStackHandler tools() { return tools; }
+    SimpleContainer tools() { return tools; }
 
     WandServer.Progress progress() {
         if (inventory.player instanceof ServerPlayer player) return WandServer.progress(player);

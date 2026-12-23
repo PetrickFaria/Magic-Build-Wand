@@ -9,7 +9,6 @@ import net.minecraft.nbt.NbtOps;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.crafting.CraftingInput;
 import net.minecraft.world.item.crafting.ShapedRecipe;
-import net.minecraftforge.gametest.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
@@ -36,12 +35,10 @@ import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
-import net.minecraftforge.gametest.GameTestNamespace;
-import net.minecraftforge.gametest.GameTestDontPrefix;
-import net.minecraftforge.gametest.ForgeGameTestHooks;
-import net.minecraftforge.registries.RegisterEvent;
-import net.minecraftforge.eventbus.api.listener.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod;
+import net.neoforged.neoforge.registries.RegisterEvent;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.fml.common.EventBusSubscriber;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -50,20 +47,47 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
-import net.minecraftforge.event.level.BlockEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 
-@Mod.EventBusSubscriber(modid = BuildWand.ID)
-@GameTestNamespace(BuildWand.ID)
-@GameTestDontPrefix
+@EventBusSubscriber(modid = BuildWand.ID)
 public final class WandGameTests {
     private static final BlockPos BASE = new BlockPos(3, 1, 3);
     private static final BlockPos TARGET = BASE.above();
 
     @SubscribeEvent
     public static void registerTests(RegisterEvent event) {
-        event.register(Registries.TEST_FUNCTION, registry ->
-            ForgeGameTestHooks.gatherTests(WandGameTests.class, null)
-                .forEach((id, test) -> registry.register(id, test.consumer())));
+        event.register(Registries.TEST_FUNCTION, registry -> {
+            registry.register(BuildWand.id("registration_recipes_persistence_and_xp"), WandGameTests::registrationRecipesPersistenceAndXp);
+            registry.register(BuildWand.id("place_torch_offhand_and_undo"), WandGameTests::placeTorchOffhandAndUndo);
+            registry.register(BuildWand.id("replace_break_loot_and_restricted_undo"), WandGameTests::replaceBreakLootAndRestrictedUndo);
+            registry.register(BuildWand.id("two_point_creative_fill_and_undo"), WandGameTests::twoPointCreativeFillAndUndo);
+            registry.register(BuildWand.id("destroy_fallback_tool_xp_and_undo"), WandGameTests::destroyFallbackToolXpAndUndo);
+            registry.register(BuildWand.id("denied_placement_restores_original"), WandGameTests::deniedPlacementRestoresOriginal);
+            registry.register(BuildWand.id("event_exception_releases_pending_work"), WandGameTests::eventExceptionReleasesPendingWork);
+            registry.register(BuildWand.id("large_fill_runs_across_ticks"), WandGameTests::largeFillRunsAcrossTicks);
+            registry.register(BuildWand.id("durability_limit_and_restart"), WandGameTests::durabilityLimitAndRestart);
+            registry.register(BuildWand.id("wood_capacity_counts_only_successful_changes_for_all_operations"), WandGameTests::woodCapacityCountsOnlySuccessfulChangesForAllOperations);
+            registry.register(BuildWand.id("radius125_sphere_cancel_and_undo"), WandGameTests::radius125SphereCancelAndUndo);
+            registry.register(BuildWand.id("active_build_keeps_original_material_settings_and_moved_wand"), WandGameTests::activeBuildKeepsOriginalMaterialSettingsAndMovedWand);
+            registry.register(BuildWand.id("fill_skips8500_occupied_and_continues_in_two_passes"), WandGameTests::fillSkips8500OccupiedAndContinuesInTwoPasses);
+            registry.register(BuildWand.id("netherite_builds_exactly_one_million_blocks"), WandGameTests::netheriteBuildsExactlyOneMillionBlocks);
+            registry.register(BuildWand.id("radius150_hollow_sphere_resumes_and_completes"), WandGameTests::radius150HollowSphereResumesAndCompletes);
+            registry.register(BuildWand.id("area_follows_stairs_in_one_plane_for_all_operations"), WandGameTests::areaFollowsStairsInOnePlaneForAllOperations);
+            registry.register(BuildWand.id("destroys_only_the_exposed_wall_face_above_the_floor"), WandGameTests::destroysOnlyTheExposedWallFaceAboveTheFloor);
+            registry.register(BuildWand.id("destruction_filter_applies_to_every_mode"), WandGameTests::destructionFilterAppliesToEveryMode);
+            registry.register(BuildWand.id("survival_filter_snapshot_keeps_tool_wear_and_torch_variants"), WandGameTests::survivalFilterSnapshotKeepsToolWearAndTorchVariants);
+            registry.register(BuildWand.id("extension_menu_persists_and_plane_intersections_are_charged_once"), WandGameTests::extensionMenuPersistsAndPlaneIntersectionsAreChargedOnce);
+            registry.register(BuildWand.id("geometry_has_both_halves_and_the_preview_reaches_radius150"), WandGameTests::geometryHasBothHalvesAndThePreviewReachesRadius150);
+            registry.register(BuildWand.id("clear_pending_selection_without_cancelling_active_work"), WandGameTests::clearPendingSelectionWithoutCancellingActiveWork);
+            registry.register(BuildWand.id("place_through_mobs_but_not_other_blockers"), WandGameTests::placeThroughMobsButNotOtherBlockers);
+            registry.register(BuildWand.id("place_through_the_center_of_all_six_faces"), WandGameTests::placeThroughTheCenterOfAllSixFaces);
+            registry.register(BuildWand.id("radius75_build_reaches_both_ends_and_preserves_the_clicked_block"), WandGameTests::radius75BuildReachesBothEndsAndPreservesTheClickedBlock);
+            registry.register(BuildWand.id("preview_matches_every_operation_and_shape"), WandGameTests::previewMatchesEveryOperationAndShape);
+            registry.register(BuildWand.id("preview_tracks_blocked_positions_and_batch_limit"), WandGameTests::previewTracksBlockedPositionsAndBatchLimit);
+            registry.register(BuildWand.id("diagonal_endpoint_uses_its_distance_with_the_voxel_margin"), WandGameTests::diagonalEndpointUsesItsDistanceWithTheVoxelMargin);
+            registry.register(BuildWand.id("rounded_shapes_have_symmetric_caps_and_the_same_solid_and_hollow_exterior"), WandGameTests::roundedShapesHaveSymmetricCapsAndTheSameSolidAndHollowExterior);
+            registry.register(BuildWand.id("geometry_and_nine_directions"), WandGameTests::geometryAndNineDirections);
+        });
     }
 
     private static void require(boolean condition, String message) {
@@ -79,7 +103,7 @@ public final class WandGameTests {
         return ItemStack.CODEC.parse(ops, ItemStack.CODEC.encodeStart(ops, stack).getOrThrow()).getOrThrow();
     }
 
-    private static net.minecraftforge.items.ItemStackHandler tools(GameTestHelper test, ItemStack stack) {
+    private static net.minecraft.world.SimpleContainer tools(GameTestHelper test, ItemStack stack) {
         return WandItem.tools(stack, test.getLevel().registryAccess());
     }
 
@@ -151,9 +175,8 @@ public final class WandGameTests {
         new WandSettings(operation, mode, 1, false, 1, Extension.FULL).write(player.getMainHandItem());
     }
 
-    @GameTest(structure = "buildwand:empty")
     public static void registrationRecipesPersistenceAndXp(GameTestHelper test) {
-        require(net.minecraftforge.fml.ModList.get().getModContainerById("buildwand").orElseThrow()
+        require(net.neoforged.fml.ModList.get().getModContainerById("buildwand").orElseThrow()
             .getModInfo().getDisplayName().equals("MagicBuildWand"), "public name with the original internal mod ID");
         int[] capacities = {250, 500, 1_000, 5_000, 10_000, 25_000, 1_000_000};
         int[] legacyDurabilities = {125, 250, 500, 1_250, 2_500, 5_000, 5_000_000};
@@ -180,8 +203,8 @@ public final class WandGameTests {
         var player = player(test);
         var stack = player.getMainHandItem();
         var tools = tools(test, stack);
-        for (int slot = 0; slot < 9; slot++) tools.setStackInSlot(slot, new ItemStack(Items.IRON_PICKAXE));
-        require(!tools.isItemValid(0, new ItemStack(Items.DIAMOND_SWORD)), "tool filter");
+        for (int slot = 0; slot < 9; slot++) tools.setItem(slot, new ItemStack(Items.IRON_PICKAXE));
+        require(!tools.canPlaceItem(0, new ItemStack(Items.DIAMOND_SWORD)), "tool filter");
         WandItem.updateData(stack, tag -> tag.putInt("Wear", 125));
         var options = new WandSettings(Operation.REPLACE, ShapeMode.CIRCLE, 7, true, 25, Extension.FULL);
         options.write(stack);
@@ -189,7 +212,7 @@ public final class WandGameTests {
         var reloaded = reload(test, stack);
         require(WandItem.remaining(reloaded) == 0 && !reloaded.isEmpty(), "depleted wand survived save and reload");
         require(WandSettings.read(reloaded).equals(options), "settings persistence");
-        for (int slot = 0; slot < 9; slot++) require(tools(test, reloaded).getStackInSlot(slot).is(Items.IRON_PICKAXE), "tool persistence " + slot);
+        for (int slot = 0; slot < 9; slot++) require(tools(test, reloaded).getItem(slot).is(Items.IRON_PICKAXE), "tool persistence " + slot);
         Experience.change(player, 10);
         Experience.repair(player);
         require(Experience.available(player) == 0 && WandItem.remaining(stack) == 100, "partial XP repair");
@@ -199,7 +222,6 @@ public final class WandGameTests {
         test.succeed();
     }
 
-    @GameTest(structure = "buildwand:empty")
     public static void placeTorchOffhandAndUndo(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.PLACE, ShapeMode.AREA);
@@ -235,20 +257,19 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty")
     public static void replaceBreakLootAndRestrictedUndo(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.REPLACE, ShapeMode.DIRECTION);
         test.setBlock(BASE, Blocks.DIAMOND_ORE);
         ItemStack pick = new ItemStack(Items.IRON_PICKAXE);
         pick.enchant(test.getLevel().registryAccess().getOrThrow(Enchantments.SILK_TOUCH), 1);
-        tools(test, player.getMainHandItem()).setStackInSlot(0, pick);
+        tools(test, player.getMainHandItem()).setItem(0, pick);
         player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
         click(test, player, BASE, Direction.UP);
         test.runAtTickTime(8, () -> {
             test.assertBlockPresent(Blocks.GLASS, BASE);
             require(WandItem.wear(player.getMainHandItem()) == 1, "replacement uses one durability");
-            require(tools(test, player.getMainHandItem()).getStackInSlot(0).getDamageValue() == 1, "tool wear");
+            require(tools(test, player.getMainHandItem()).getItem(0).getDamageValue() == 1, "tool wear");
             require(Materials.count(player, new ItemStack(Items.DIAMOND_ORE)) == 1, "Silk Touch loot");
             Materials.take(player, new ItemStack(Items.DIAMOND_ORE), 1);
             WandServer.undo(player);
@@ -260,7 +281,6 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty")
     public static void twoPointCreativeFillAndUndo(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -285,7 +305,6 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "mining")
     public static void destroyFallbackToolXpAndUndo(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.DESTROY, ShapeMode.AREA);
@@ -294,8 +313,8 @@ public final class WandGameTests {
         var tools = tools(test, player.getMainHandItem());
         ItemStack worn = new ItemStack(Items.IRON_PICKAXE);
         worn.setDamageValue(worn.getMaxDamage() - 1);
-        tools.setStackInSlot(0, worn);
-        tools.setStackInSlot(1, new ItemStack(Items.IRON_PICKAXE));
+        tools.setItem(0, worn);
+        tools.setItem(1, new ItemStack(Items.IRON_PICKAXE));
         click(test, player, BASE, Direction.UP);
         WandMenu activeMenu = new WandMenu(1, player.getInventory(), 0, true);
         player.containerMenu = activeMenu;
@@ -304,10 +323,10 @@ public final class WandGameTests {
             test.assertBlockPresent(Blocks.AIR, BASE);
             test.assertBlockPresent(Blocks.AIR, BASE.east());
             var stored = tools(test, player.getMainHandItem());
-            require(stored.getStackInSlot(0).isEmpty(), "worn pickaxe broke");
-            require(stored.getStackInSlot(1).getDamageValue() == 1, "continued with second pickaxe");
-            require(activeMenu.tools().getStackInSlot(0).isEmpty()
-                && activeMenu.tools().getStackInSlot(1).getDamageValue() == 1,
+            require(stored.getItem(0).isEmpty(), "worn pickaxe broke");
+            require(stored.getItem(1).getDamageValue() == 1, "continued with second pickaxe");
+            require(activeMenu.tools().getItem(0).isEmpty()
+                && activeMenu.tools().getItem(1).getDamageValue() == 1,
                 "an open menu sees the actual tools after the job uses them");
             require(Materials.count(player, new ItemStack(Items.DIAMOND)) == 2, "collected two diamonds");
             require(Experience.available(player) > 0, "collected ore XP");
@@ -322,17 +341,19 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "protection")
     public static void deniedPlacementRestoresOriginal(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.REPLACE, ShapeMode.DIRECTION);
         test.setBlock(BASE, Blocks.COBBLESTONE);
-        tools(test, player.getMainHandItem()).setStackInSlot(0, new ItemStack(Items.IRON_PICKAXE));
+        tools(test, player.getMainHandItem()).setItem(0, new ItemStack(Items.IRON_PICKAXE));
         player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
-        var protect = BlockEvent.EntityPlaceEvent.BUS.addListener(event -> event.getEntity() == player);
+        Consumer<BlockEvent.EntityPlaceEvent> protect = event -> {
+            if (event.getEntity() == player) event.setCanceled(true);
+        };
+        NeoForge.EVENT_BUS.addListener(protect);
         click(test, player, BASE, Direction.UP);
         test.runAtTickTime(20, () -> {
-            BlockEvent.EntityPlaceEvent.BUS.removeListener(protect);
+            NeoForge.EVENT_BUS.unregister(protect);
             test.assertBlockPresent(Blocks.COBBLESTONE, BASE);
             require(player.getOffhandItem().is(Items.GLASS), "cancelled replacement should not consume glass");
             require(WandItem.wear(player.getMainHandItem()) == 0, "cancelled replacement should not wear wand");
@@ -341,18 +362,18 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "protection")
     public static void eventExceptionReleasesPendingWork(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.PLACE, ShapeMode.DIRECTION);
         test.setBlock(BASE, Blocks.STONE);
         player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 2));
-        var throwingListener = BlockEvent.EntityPlaceEvent.BUS.addListener((Consumer<BlockEvent.EntityPlaceEvent>) event -> {
+        Consumer<BlockEvent.EntityPlaceEvent> throwingListener = event -> {
             if (event.getEntity() == player) throw new IllegalStateException("Regression test placement exception");
-        });
+        };
+        NeoForge.EVENT_BUS.addListener(throwingListener);
         click(test, player, BASE, Direction.DOWN);
         test.runAtTickTime(12, () -> {
-            BlockEvent.EntityPlaceEvent.BUS.removeListener(throwingListener);
+            NeoForge.EVENT_BUS.unregister(throwingListener);
             require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.stop_failed"),
                 "placement exception reported and removed the active job");
             test.assertBlockPresent(Blocks.AIR, TARGET);
@@ -367,7 +388,6 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", maxTicks = 220, environment = "load")
     public static void largeFillRunsAcrossTicks(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -394,7 +414,6 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "queue")
     public static void durabilityLimitAndRestart(GameTestHelper test) {
         var player = player(test);
         ItemStack stack = player.getMainHandItem();
@@ -420,7 +439,6 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "queue")
     public static void woodCapacityCountsOnlySuccessfulChangesForAllOperations(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -459,7 +477,6 @@ public final class WandGameTests {
         sequence.thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", maxTicks = 600, environment = "sphere")
     public static void radius125SphereCancelAndUndo(GameTestHelper test) {
         var player = player(test);
         var level = test.getLevel();
@@ -477,9 +494,10 @@ public final class WandGameTests {
         // The sphere can start on either side of the chunk boundary. Track a placement
         // confirmed by Forge instead of assuming one particular neighbor is editable.
         var firstPlacement = new java.util.concurrent.atomic.AtomicReference<BlockPos>();
-        var record = BlockEvent.EntityPlaceEvent.BUS.addListener((Consumer<BlockEvent.EntityPlaceEvent>) event -> {
+        Consumer<BlockEvent.EntityPlaceEvent> record = event -> {
             if (event.getEntity() == player) firstPlacement.compareAndSet(null, event.getPos().immutable());
-        });
+        };
+        NeoForge.EVENT_BUS.addListener(record);
         var selection = new WandSettings(Operation.PLACE, ShapeMode.SPHERE, 1, false, 1, Extension.FULL);
         require(Selection.radius(selection, edge.subtract(center)) == 125, "exact sphere radius");
         var hit = new BlockHitResult(Vec3.atCenterOf(edge), Direction.UP, edge, false);
@@ -504,7 +522,7 @@ public final class WandGameTests {
                     "placed a block from the radius-125 sphere");
             })
             .thenExecute(() -> {
-                BlockEvent.EntityPlaceEvent.BUS.removeListener(record);
+                NeoForge.EVENT_BUS.unregister(record);
                 require(menu.clickMenuButton(player, WandMenu.CANCEL), "menu cancel accepted");
                 require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.cancelled"), "cancel releases immediately");
                 require(level.getBlockState(firstPlacement.get()).is(Blocks.GLASS), "cancel preserved work");
@@ -522,7 +540,6 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "continuation", maxTicks = 300)
     public static void activeBuildKeepsOriginalMaterialSettingsAndMovedWand(GameTestHelper test) {
         var player = player(test);
         ServerLevel level = test.getLevel();
@@ -577,7 +594,6 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "continuation", maxTicks = 500)
     public static void fillSkips8500OccupiedAndContinuesInTwoPasses(GameTestHelper test) {
         var player = player(test);
         var level = test.getLevel();
@@ -657,7 +673,6 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "netherite_capacity", maxTicks = 65000)
     public static void netheriteBuildsExactlyOneMillionBlocks(GameTestHelper test) {
         var level = test.getLevel();
         var player = new TestPlayer(level);
@@ -687,7 +702,6 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "hollow_sphere", maxTicks = 15000)
     public static void radius150HollowSphereResumesAndCompletes(GameTestHelper test) {
         var level = test.getLevel();
         var player = new TestPlayer(level);
@@ -777,7 +791,6 @@ public final class WandGameTests {
             .thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "area_diagonals", maxTicks = 150)
     public static void areaFollowsStairsInOnePlaneForAllOperations(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -827,7 +840,6 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "area_diagonals", maxTicks = 150)
     public static void destroysOnlyTheExposedWallFaceAboveTheFloor(GameTestHelper test) {
         var player = player(test);
         player.setGameMode(GameType.CREATIVE);
@@ -858,7 +870,6 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "destruction_filter", maxTicks = 250)
     public static void destructionFilterAppliesToEveryMode(GameTestHelper test) {
         var level = test.getLevel();
         var player = player(test);
@@ -894,7 +905,6 @@ public final class WandGameTests {
         sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "destruction_filter", maxTicks = 150)
     public static void survivalFilterSnapshotKeepsToolWearAndTorchVariants(GameTestHelper test) {
         var player = player(test);
         var held = player.getMainHandItem();
@@ -903,7 +913,7 @@ public final class WandGameTests {
             && Materials.matchesDestructionFilter(Blocks.WALL_TORCH.defaultBlockState(), filter)
             && !Materials.matchesDestructionFilter(Blocks.REDSTONE_TORCH.defaultBlockState(), filter),
             "torch filter includes ordinary standing and wall torch only");
-        tools(test, held).setStackInSlot(0, new ItemStack(Items.IRON_PICKAXE));
+        tools(test, held).setItem(0, new ItemStack(Items.IRON_PICKAXE));
         BlockPos last = BASE.east(2);
         test.setBlock(BASE, Blocks.STONE);
         test.setBlock(BASE.east(), Blocks.DIRT);
@@ -920,14 +930,13 @@ public final class WandGameTests {
                 test.assertBlockPresent(Blocks.AIR, BASE);
                 test.assertBlockPresent(Blocks.DIRT, BASE.east());
                 test.assertBlockPresent(Blocks.AIR, last);
-                require(WandItem.wear(held) == 2 && tools(test, held).getStackInSlot(0).getDamageValue() == 2,
+                require(WandItem.wear(held) == 2 && tools(test, held).getItem(0).getDamageValue() == 2,
                     "only the matched blocks wear the wand and pickaxe");
                 require(firstFilter.getCount() == 4 && player.getOffhandItem().getCount() == 6,
                     "neither filter stack was spent");
             }).thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "extension", maxTicks = 150)
     public static void extensionMenuPersistsAndPlaneIntersectionsAreChargedOnce(GameTestHelper test) {
         var player = player(test);
         var level = test.getLevel();
@@ -965,7 +974,6 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "extension")
     public static void geometryHasBothHalvesAndThePreviewReachesRadius150(GameTestHelper test) {
         var level = test.getLevel();
         BlockPos origin = new BlockPos(0, 120, 0);
@@ -1008,7 +1016,6 @@ public final class WandGameTests {
         return points;
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "selection")
     public static void clearPendingSelectionWithoutCancellingActiveWork(GameTestHelper test) {
         var player = player(test);
         var wand = player.getMainHandItem();
@@ -1028,7 +1035,7 @@ public final class WandGameTests {
         settings(player, Operation.PLACE, ShapeMode.FILL);
         player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 12));
         click(test, player, BASE, Direction.UP);
-        WandServer.dimensionChanged(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent(
+        WandServer.dimensionChanged(new net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent(
             player, net.minecraft.world.level.Level.OVERWORLD, net.minecraft.world.level.Level.NETHER));
         require(WandItem.Anchor.get(wand, player.level()) == null, "dimension transition clears a saved point");
         click(test, player, BASE, Direction.UP);
@@ -1043,7 +1050,6 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "mob_placement")
     public static void placeThroughMobsButNotOtherBlockers(GameTestHelper test) {
         var level = test.getLevel();
         var player = player(test);
@@ -1086,7 +1092,6 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "reverse_direction", maxTicks = 220)
     public static void placeThroughTheCenterOfAllSixFaces(GameTestHelper test) {
         var level = test.getLevel();
         var player = player(test);
@@ -1117,7 +1122,6 @@ public final class WandGameTests {
         sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "inclusive_radius", maxTicks = 5000)
     public static void radius75BuildReachesBothEndsAndPreservesTheClickedBlock(GameTestHelper test) {
         var level = test.getLevel();
         var player = new TestPlayer(level);
@@ -1173,7 +1177,6 @@ public final class WandGameTests {
             }).thenSucceed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "preview_matrix", maxTicks = 18000)
     public static void previewMatchesEveryOperationAndShape(GameTestHelper test) {
         var level = test.getLevel();
         var player = new TestPlayer(level);
@@ -1254,7 +1257,6 @@ public final class WandGameTests {
         });
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "preview_matrix", maxTicks = 300)
     public static void previewTracksBlockedPositionsAndBatchLimit(GameTestHelper test) {
         var level = test.getLevel();
         var player = player(test);
@@ -1293,7 +1295,6 @@ public final class WandGameTests {
         return plan;
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "inclusive_radius")
     public static void diagonalEndpointUsesItsDistanceWithTheVoxelMargin(GameTestHelper test) {
         var level = test.getLevel();
         BlockPos origin = new BlockPos(0, 120, 0);
@@ -1323,7 +1324,6 @@ public final class WandGameTests {
         test.succeed();
     }
 
-    @GameTest(structure = "buildwand:empty", environment = "inclusive_radius")
     public static void roundedShapesHaveSymmetricCapsAndTheSameSolidAndHollowExterior(GameTestHelper test) {
         var level = test.getLevel();
         BlockPos origin = new BlockPos(0, 120, 0);
@@ -1358,7 +1358,6 @@ public final class WandGameTests {
         test.succeed();
     }
 
-    @GameTest(structure = "buildwand:empty")
     public static void geometryAndNineDirections(GameTestHelper test) {
         BlockPos origin = test.absolutePos(BASE);
         require(WandLayout.FORMAT_ORDER.equals(java.util.List.of(ShapeMode.FILL, ShapeMode.AREA, ShapeMode.DIRECTION,

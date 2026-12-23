@@ -10,6 +10,8 @@ import net.minecraft.client.renderer.state.CameraRenderState;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.DynamicUniforms;
+import net.minecraft.client.renderer.culling.Frustum;
+import org.joml.Matrix4fc;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -161,7 +163,7 @@ final class WandPreview {
         if (text != null) graphics.drawCenteredString(game.font, text, width / 2, height - 76, 0xFFFFFFFF);
     }
 
-    static void draw(CameraRenderState cameraState, RenderTarget target) {
+    static void draw(CameraRenderState cameraState, RenderTarget target, Matrix4fc view, Frustum frustum) {
         Minecraft game = Minecraft.getInstance();
         if (game.player == null || game.player.isSpectator() || game.screen != null || game.options.hideGui
             || game.gameMode == null || game.gameMode.getPlayerMode() == GameType.ADVENTURE
@@ -176,7 +178,7 @@ final class WandPreview {
         update(game, tier, aim, settings, marker);
         boolean showMesh = scan != null && aim != null;
         Vec3 camera = cameraState.pos;
-        if (showMesh) scan.mesh.draw(target, cameraState);
+        if (showMesh) scan.mesh.draw(target, camera, view, frustum);
         if (settings.mode() == ShapeMode.AREA && settings.operation() == Operation.DESTROY) return;
 
         var layer = PreviewRenderTypes.OUTLINES;
@@ -192,7 +194,7 @@ final class WandPreview {
             if (marker != null) outline(pose, lines, player, marker.pos(), camera, tier.outlineColor);
             try (var buffer = PreviewRenderTypes.upload(lines, null)) {
                 if (buffer == null) return;
-                var transform = PreviewRenderTypes.transform(RenderSystem.getModelViewMatrix());
+                var transform = PreviewRenderTypes.transform(view);
                 var uniform = RenderSystem.getDynamicUniforms().writeTransforms(new DynamicUniforms.Transform[]{transform})[0];
                 try (var pass = PreviewRenderTypes.begin(target, layer, buffer.count())) {
                     buffer.draw(pass, uniform);

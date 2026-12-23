@@ -1,5 +1,5 @@
 modLoader="javafml"
-loaderVersion="${loaderRange}"
+loaderVersion="[1,)"
 license="All Rights Reserved"
 
 [[mods]]
@@ -10,15 +10,15 @@ authors="PetrickFaria"
 description="MagicBuildWand adds construction wands to Minecraft."
 
 [[dependencies.buildwand]]
-modId="forge"
-mandatory=true
-versionRange="[${forgeVersion}]"
+modId="neoforge"
+type="required"
+versionRange="[${neoForgeVersion}]"
 ordering="NONE"
 side="BOTH"
 
 [[dependencies.buildwand]]
 modId="minecraft"
-mandatory=true
+type="required"
 versionRange="[${minecraftVersion}]"
 ordering="NONE"
 side="BOTH"

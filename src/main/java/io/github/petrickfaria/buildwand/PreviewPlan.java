@@ -17,7 +17,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraftforge.items.ItemStackHandler;
+import net.minecraft.world.SimpleContainer;
 
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -43,8 +43,8 @@ final class PreviewPlan {
     private final boolean validMaterial;
     private final BlockItemStateProperties stateProperties;
     private final Iterator<BlockPos> positions;
-    private final ItemStackHandler tools;
-    private final ItemStackHandler originalTools;
+    private final SimpleContainer tools;
+    private final SimpleContainer originalTools;
     private final int[] toolBudget;
     private final Long2ObjectOpenHashMap<Section> watched = new Long2ObjectOpenHashMap<>();
     private final List<Section> sections = new ArrayList<>();
@@ -80,9 +80,9 @@ final class PreviewPlan {
         } else {
             tools = WandItem.tools(wand.copy(), level.registryAccess());
             originalTools = WandItem.tools(wand.copy(), level.registryAccess());
-            toolBudget = new int[tools.getSlots()];
+            toolBudget = new int[tools.getContainerSize()];
             for (int i = 0; i < toolBudget.length; i++) {
-                ItemStack tool = tools.getStackInSlot(i);
+                ItemStack tool = tools.getItem(i);
                 toolBudget[i] = tool.isDamageableItem() ? tool.getMaxDamage() - tool.getDamageValue() : Integer.MAX_VALUE;
             }
         }
@@ -144,10 +144,10 @@ final class PreviewPlan {
     }
 
     private void useTool(int slot) {
-        var tool = tools.getStackInSlot(slot).get(DataComponents.TOOL);
+        var tool = tools.getItem(slot).get(DataComponents.TOOL);
         if (tool == null || toolBudget[slot] == Integer.MAX_VALUE) return;
         toolBudget[slot] -= tool.damagePerBlock();
-        if (toolBudget[slot] <= 0) tools.setStackInSlot(slot, ItemStack.EMPTY);
+        if (toolBudget[slot] <= 0) tools.setItem(slot, ItemStack.EMPTY);
     }
 
     private void observe(BlockPos pos, BlockState state) {

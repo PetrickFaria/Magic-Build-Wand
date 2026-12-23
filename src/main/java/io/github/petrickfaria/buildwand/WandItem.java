@@ -2,6 +2,11 @@ package io.github.petrickfaria.buildwand;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.ContainerHelper;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
+import com.mojang.logging.LogUtils;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.core.HolderLookup;
@@ -25,7 +30,7 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.tags.ItemTags;
-import net.minecraftforge.items.ItemStackHandler;
+import net.minecraft.world.SimpleContainer;
 
 import java.util.function.Consumer;
 import java.util.UUID;
@@ -94,13 +99,10 @@ final class WandItem extends Item {
             || stack.is(ItemTags.SHOVELS);
     }
 
-    static ItemStackHandler tools(ItemStack wand, HolderLookup.Provider registries) {
-        ItemStackHandler handler = new ItemStackHandler(9) {
-            @Override public boolean isItemValid(int slot, ItemStack stack) { return accepts(stack); }
-            @Override public int getSlotLimit(int slot) { return 1; }
-            @Override protected void onContentsChanged(int slot) {
-                updateData(wand, tag -> tag.put("Tools", serializeNBT(registries)));
-            }
+    static SimpleContainer tools(ItemStack wand, HolderLookup.Provider registries) {
+        var tools = new SimpleContainer(9) {
+            @Override public boolean canPlaceItem(int slot, ItemStack stack) { return accepts(stack); }
+            @Override public int getMaxStackSize() { return 1; }
         };
         data(wand).getCompound("Tools").ifPresent(saved -> {
             for (var entry : saved.getListOrEmpty("Items")) {
@@ -117,9 +119,18 @@ final class WandItem extends Item {
                     }
                 }
             }
-            handler.deserializeNBT(registries, saved);
+            try (var problems = new ProblemReporter.ScopedCollector(LogUtils.getLogger())) {
+                ContainerHelper.loadAllItems(TagValueInput.create(problems, registries, saved), tools.getItems());
+            }
         });
-        return handler;
+        tools.addListener(container -> {
+            try (var problems = new ProblemReporter.ScopedCollector(LogUtils.getLogger())) {
+                var output = TagValueOutput.createWithContext(problems, registries);
+                ContainerHelper.saveAllItems(output, tools.getItems());
+                updateData(wand, tag -> tag.put("Tools", output.buildResult()));
+            }
+        });
+        return tools;
     }
 
     record Anchor(BlockPos pos, String dimension) {

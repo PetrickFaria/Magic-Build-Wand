@@ -7,11 +7,12 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.DynamicUniforms;
-import net.minecraft.client.renderer.state.CameraRenderState;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.renderer.block.model.BlockModelPart;
@@ -29,6 +30,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.AABB;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -198,12 +200,11 @@ final class PreviewMesh implements AutoCloseable {
         return true;
     }
 
-    void draw(RenderTarget target, CameraRenderState cameraState) {
-        Vec3 camera = cameraState.pos;
+    void draw(RenderTarget target, Vec3 camera, Matrix4fc view, Frustum frustum) {
         visible.clear();
         for (Region region : regions.values()) {
             if (region.drawable && (region.models != null || region.lines != null)
-                && level.hasChunkAt(region.origin)) {
+                && level.hasChunkAt(region.origin) && (frustum == null || frustum.isVisible(region.bounds))) {
                 region.distance = region.center.distanceToSqr(camera);
                 visible.add(region);
             }
@@ -212,7 +213,6 @@ final class PreviewMesh implements AutoCloseable {
         visible.sort(Comparator.comparingDouble((Region region) -> region.distance).reversed());
         // OpenGL requires uploads to finish before a render pass opens.
         var transforms = new DynamicUniforms.Transform[visible.size()];
-        var view = RenderSystem.getModelViewMatrix();
         for (int i = 0; i < visible.size(); i++) {
             BlockPos origin = visible.get(i).origin;
             transforms[i] = PreviewRenderTypes.transform(new Matrix4f(view).translate(
@@ -257,6 +257,7 @@ final class PreviewMesh implements AutoCloseable {
 
     private static final class Region {
         final BlockPos origin;
+        final AABB bounds;
         final Vec3 center;
         final BitSet cells = new BitSet();
         final BitSet scheduled = new BitSet();
@@ -271,7 +272,8 @@ final class PreviewMesh implements AutoCloseable {
 
         Region(BlockPos origin) {
             this.origin = origin;
-            center = Vec3.atLowerCornerOf(origin.offset(8, 8, 8));
+            bounds = new AABB(Vec3.atLowerCornerOf(origin), Vec3.atLowerCornerOf(origin.offset(16, 16, 16)));
+            center = bounds.getCenter();
         }
 
         void close() {
