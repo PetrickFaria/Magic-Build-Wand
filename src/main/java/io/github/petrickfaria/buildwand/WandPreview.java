@@ -2,13 +2,14 @@ package io.github.petrickfaria.buildwand;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
-import net.minecraft.client.renderer.state.level.CameraRenderState;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import org.joml.Matrix4f;
+import net.minecraft.client.renderer.state.CameraRenderState;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.DynamicUniforms;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -50,9 +51,9 @@ final class WandPreview {
 
     private record Key(Level level, BlockPos origin, BlockPos end, long radiusLimit, Direction surfaceFace,
                        BlockPos step, PlacementKey placement, WandSettings settings, int limit, ItemStack material,
-                       boolean creative, CompoundTag tools, BlockItem filter, Object models) {
+                       boolean creative, CompoundTag tools, BlockItem filter) {
         boolean matches(Key key) {
-            return level == key.level && models == key.models && origin.equals(key.origin)
+            return level == key.level && origin.equals(key.origin)
                 && Objects.equals(end, key.end) && radiusLimit == key.radiusLimit && surfaceFace == key.surfaceFace
                 && Objects.equals(step, key.step) && Objects.equals(placement, key.placement)
                 && settings.equals(key.settings) && limit == key.limit && creative == key.creative && filter == key.filter
@@ -111,7 +112,7 @@ final class WandPreview {
         Key key = new Key(player.level(), origin, mode.geometric() ? null : pos, radiusLimit,
             mode == ShapeMode.AREA ? target.getDirection() : null, step, PlacementKey.of(material, target, orientation),
             settings, limit, material, player.isCreative(), !place ? WandItem.data(wand).getCompound("Tools").orElse(null) : null,
-            destroy ? Materials.destructionFilter(player.getOffhandItem()) : null, game.getModelManager().getBlockStateModelSet());
+            destroy ? Materials.destructionFilter(player.getOffhandItem()) : null);
         if (scan == null || !scan.key.matches(key) || scan.inputsChanged()) {
             if (scan != null) scan.mesh.close();
             scan = new Scan(key, new PreviewPlan(player, settings, origin, target, wand, material, limit, orientation,
@@ -143,26 +144,26 @@ final class WandPreview {
         }
     }
 
-    static void hud(GuiGraphicsExtractor graphics) {
+    static void hud(GuiGraphics graphics) {
         int width = graphics.guiWidth(), height = graphics.guiHeight();
         Minecraft game = Minecraft.getInstance();
-        if (game.gui.screen() != null || game.gui.hud.isHidden() || game.player == null) return;
+        if (game.screen != null || game.options.hideGui || game.player == null) return;
         Component text = hint;
         if (text == null && scan != null && validTarget(game) != null) {
             String pending = scan.plan.done ? "" : "+";
             String possible = scan.plan.processable < scan.key.limit ? pending : "";
             text = BuildWand.tr("preview", scan.plan.selected + pending, scan.plan.processable + possible);
             if (scan.plan.eligible > scan.plan.processable) {
-                graphics.centeredText(game.font, BuildWand.tr("preview_deferred"),
+                graphics.drawCenteredString(game.font, BuildWand.tr("preview_deferred"),
                     width / 2, height - 86, 0xFFBDCDFF);
             }
         }
-        if (text != null) graphics.centeredText(game.font, text, width / 2, height - 76, 0xFFFFFFFF);
+        if (text != null) graphics.drawCenteredString(game.font, text, width / 2, height - 76, 0xFFFFFFFF);
     }
 
     static void draw(CameraRenderState cameraState, RenderTarget target) {
         Minecraft game = Minecraft.getInstance();
-        if (game.player == null || game.player.isSpectator() || game.gui.screen() != null || game.gui.hud.isHidden()
+        if (game.player == null || game.player.isSpectator() || game.screen != null || game.options.hideGui
             || game.gameMode == null || game.gameMode.getPlayerMode() == GameType.ADVENTURE
             || !(game.player.getMainHandItem().getItem() instanceof WandItem tier)) {
             reset();
@@ -181,7 +182,7 @@ final class WandPreview {
         var layer = PreviewRenderTypes.OUTLINES;
         PoseStack pose = new PoseStack();
         try (var storage = new ByteBufferBuilder(8192)) {
-            BufferBuilder lines = new BufferBuilder(storage, layer.primitiveTopology(), layer.format());
+            BufferBuilder lines = new BufferBuilder(storage, layer.getVertexFormatMode(), layer.getVertexFormat());
             if (aim != null && settings.mode() == ShapeMode.DIRECTION) {
                 grid(pose, lines, aim, player.getDirection(), settings.operation() == Operation.PLACE, camera);
             }
@@ -191,8 +192,10 @@ final class WandPreview {
             if (marker != null) outline(pose, lines, player, marker.pos(), camera, tier.outlineColor);
             try (var buffer = PreviewRenderTypes.upload(lines, null)) {
                 if (buffer == null) return;
+                var transform = PreviewRenderTypes.transform(RenderSystem.getModelViewMatrix());
+                var uniform = RenderSystem.getDynamicUniforms().writeTransforms(new DynamicUniforms.Transform[]{transform})[0];
                 try (var pass = PreviewRenderTypes.begin(target, layer, buffer.count())) {
-                    buffer.draw(pass, layer, new Matrix4f(cameraState.viewRotationMatrix));
+                    buffer.draw(pass, uniform);
                 }
             }
         }

@@ -1,25 +1,25 @@
 package io.github.petrickfaria.buildwand;
 
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
-import com.mojang.blaze3d.vertex.QuadInstance;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.RenderSystem;
 import org.joml.Matrix4f;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.state.level.CameraRenderState;
-import net.minecraft.client.resources.model.geometry.BakedQuad;
-import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.DynamicUniforms;
+import net.minecraft.client.renderer.state.CameraRenderState;
+import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.texture.OverlayTexture;
-import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
-import net.minecraft.util.ARGB;
-import net.minecraft.world.level.CardinalLighting;
+import net.minecraft.client.renderer.block.model.BlockModelPart;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.RandomSource;
-import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -28,7 +28,6 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
@@ -40,19 +39,18 @@ import java.util.List;
 /** A mesh cache for every planned position. Only occluded faces are omitted. */
 final class PreviewMesh implements AutoCloseable {
     static final float MODEL_OPACITY = 0.75F;
-    private static final RenderType OUTLINES = PreviewRenderTypes.OUTLINES;
+    private static final RenderPipeline OUTLINES = PreviewRenderTypes.OUTLINES;
     private static final Direction[] FACES = Direction.values();
 
     private final Level level;
     private final Operation operation;
-    private final RenderType modelLayer;
+    private final RenderPipeline modelLayer;
     private final Long2ObjectLinkedOpenHashMap<Region> regions = new Long2ObjectLinkedOpenHashMap<>();
     private final ArrayDeque<Region> dirty = new ArrayDeque<>();
     private final List<Region> visible = new ArrayList<>();
     private final ByteBufferBuilder modelStorage = new ByteBufferBuilder(262_144);
     private final ByteBufferBuilder lineStorage = new ByteBufferBuilder(65_536);
-    private final List<BlockStateModelPart> parts = new ArrayList<>();
-    private final QuadInstance instance = new QuadInstance();
+    private final List<BlockModelPart> parts = new ArrayList<>();
     private BufferBuilder modelBuffer;
     private BufferBuilder lineBuffer;
     private final RandomSource random = RandomSource.create();
@@ -114,8 +112,8 @@ final class PreviewMesh implements AutoCloseable {
                 building.queued = false;
                 buildRevision = building.revision;
                 buildIndex = 0;
-                modelBuffer = new BufferBuilder(modelStorage, modelLayer.primitiveTopology(), modelLayer.format());
-                lineBuffer = new BufferBuilder(lineStorage, OUTLINES.primitiveTopology(), OUTLINES.format());
+                modelBuffer = new BufferBuilder(modelStorage, modelLayer.getVertexFormatMode(), modelLayer.getVertexFormat());
+                lineBuffer = new BufferBuilder(lineStorage, OUTLINES.getVertexFormatMode(), OUTLINES.getVertexFormat());
             }
             int next = building.cells.nextSetBit(buildIndex);
             if (next < 0) {
@@ -148,11 +146,11 @@ final class PreviewMesh implements AutoCloseable {
             bakePose.scale(1.004F, 1.004F, 1.004F);
         }
         if (scheduled) {
-            var model = game.getModelManager().getBlockStateModelSet().get(state);
+            var model = game.getBlockRenderer().getBlockModel(state);
             random.setSeed(state.getSeed(pos));
             parts.clear();
             model.collectParts(random, parts);
-            for (BlockStateModelPart part : parts) {
+            for (BlockModelPart part : parts) {
                 for (Direction face : FACES) {
                     BlockPos neighbor = pos.relative(face);
                     if (!Block.shouldRenderFace(state, view.getBlockState(neighbor), face)) continue;
@@ -182,14 +180,11 @@ final class PreviewMesh implements AutoCloseable {
             }
             return;
         }
-        var colorSource = quad.materialInfo().isTinted()
-            ? game.getBlockColors().getTintSource(state, quad.materialInfo().tintIndex()) : null;
-        int color = colorSource == null ? 0xFFFFFFFF : colorSource.colorInWorld(state, view, pos);
-        instance.setColor(ARGB.color((int) (MODEL_OPACITY * 255), color));
-        instance.setBrightness((short) (view.cardinalLighting().byFace(quad.direction()) * 255));
-        instance.setLightCoords(PreviewRenderTypes.light(level, lightPos));
-        instance.setOverlayCoords(OverlayTexture.NO_OVERLAY);
-        modelBuffer.putBakedQuad(bakePose.last(), quad, instance);
+        int color = quad.isTinted() ? game.getBlockColors().getColor(state, view, pos, quad.tintIndex()) : 0xFFFFFFFF;
+        float shade = view.getShade(quad.direction(), quad.shade());
+        modelBuffer.putBulkData(bakePose.last(), quad, (color >> 16 & 255) / 255F * shade,
+            (color >> 8 & 255) / 255F * shade, (color & 255) / 255F * shade, MODEL_OPACITY,
+            PreviewRenderTypes.light(level, lightPos), OverlayTexture.NO_OVERLAY);
     }
 
     private boolean buried(BlockPos pos, BlockState state) {
@@ -208,18 +203,27 @@ final class PreviewMesh implements AutoCloseable {
         visible.clear();
         for (Region region : regions.values()) {
             if (region.drawable && (region.models != null || region.lines != null)
-                && level.hasChunkAt(region.origin) && cameraState.cullFrustum.isVisible(region.bounds)) {
+                && level.hasChunkAt(region.origin)) {
                 region.distance = region.center.distanceToSqr(camera);
                 visible.add(region);
             }
         }
         if (visible.isEmpty()) return;
         visible.sort(Comparator.comparingDouble((Region region) -> region.distance).reversed());
-        drawLayer(target, cameraState, modelLayer, true);
-        drawLayer(target, cameraState, OUTLINES, false);
+        // OpenGL requires uploads to finish before a render pass opens.
+        var transforms = new DynamicUniforms.Transform[visible.size()];
+        var view = RenderSystem.getModelViewMatrix();
+        for (int i = 0; i < visible.size(); i++) {
+            BlockPos origin = visible.get(i).origin;
+            transforms[i] = PreviewRenderTypes.transform(new Matrix4f(view).translate(
+                (float) (origin.getX() - camera.x), (float) (origin.getY() - camera.y), (float) (origin.getZ() - camera.z)));
+        }
+        var uniforms = RenderSystem.getDynamicUniforms().writeTransforms(transforms);
+        drawLayer(target, modelLayer, true, uniforms);
+        drawLayer(target, OUTLINES, false, uniforms);
     }
 
-    private void drawLayer(RenderTarget target, CameraRenderState state, RenderType layer, boolean models) {
+    private void drawLayer(RenderTarget target, RenderPipeline layer, boolean models, GpuBufferSlice[] uniforms) {
         int indexCount = 0;
         for (Region region : visible) {
             var buffer = models ? region.models : region.lines;
@@ -227,13 +231,10 @@ final class PreviewMesh implements AutoCloseable {
         }
         if (indexCount == 0) return;
         try (var pass = PreviewRenderTypes.begin(target, layer, indexCount)) {
-            Matrix4f transform = new Matrix4f();
-            for (Region region : visible) {
+            for (int i = 0; i < visible.size(); i++) {
+                Region region = visible.get(i);
                 var buffer = models ? region.models : region.lines;
-                if (buffer == null) continue;
-                transform.set(state.viewRotationMatrix).translate((float) (region.origin.getX() - state.pos.x),
-                    (float) (region.origin.getY() - state.pos.y), (float) (region.origin.getZ() - state.pos.z));
-                buffer.draw(pass, layer, transform);
+                if (buffer != null) buffer.draw(pass, uniforms[i]);
             }
         }
     }
@@ -256,7 +257,6 @@ final class PreviewMesh implements AutoCloseable {
 
     private static final class Region {
         final BlockPos origin;
-        final AABB bounds;
         final Vec3 center;
         final BitSet cells = new BitSet();
         final BitSet scheduled = new BitSet();
@@ -271,8 +271,7 @@ final class PreviewMesh implements AutoCloseable {
 
         Region(BlockPos origin) {
             this.origin = origin;
-            bounds = new AABB(Vec3.atLowerCornerOf(origin), Vec3.atLowerCornerOf(origin.offset(16, 16, 16)));
-            center = bounds.getCenter();
+            center = Vec3.atLowerCornerOf(origin.offset(8, 8, 8));
         }
 
         void close() {
@@ -296,7 +295,7 @@ final class PreviewMesh implements AutoCloseable {
 
         @Override public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
         @Override public BlockEntity getBlockEntity(BlockPos pos) { return level.getBlockEntity(pos); }
-        @Override public CardinalLighting cardinalLighting() { return ((BlockAndTintGetter) level).cardinalLighting(); }
+        @Override public float getShade(Direction face, boolean shade) { return ((BlockAndTintGetter) level).getShade(face, shade); }
         @Override public LevelLightEngine getLightEngine() { return level.getLightEngine(); }
         @Override public int getBlockTint(BlockPos pos, ColorResolver resolver) { return ((BlockAndTintGetter) level).getBlockTint(pos, resolver); }
         @Override public int getHeight() { return level.getHeight(); }

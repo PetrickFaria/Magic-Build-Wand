@@ -94,7 +94,7 @@ final class PreviewPlan {
             BlockPos pos = positions.next();
             if (pos == null || level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) continue;
             if (!level.hasChunkAt(pos)) {
-                missingChunks.add(ChunkPos.pack(pos));
+                missingChunks.add(ChunkPos.asLong(pos));
                 Selection.skipUnloadedRun(positions, pos);
                 continue;
             }
@@ -140,7 +140,7 @@ final class PreviewPlan {
     private void observe(BlockPos pos) {
         if (level.isOutsideBuildHeight(pos)) return;
         if (level.hasChunkAt(pos)) observe(pos, level.getBlockState(pos));
-        else missingChunks.add(ChunkPos.pack(pos));
+        else missingChunks.add(ChunkPos.asLong(pos));
     }
 
     private void useTool(int slot) {

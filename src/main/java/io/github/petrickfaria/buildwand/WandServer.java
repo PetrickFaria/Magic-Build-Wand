@@ -272,7 +272,7 @@ final class WandServer {
     }
 
     private static void say(ServerPlayer player, String key, Object... args) {
-        player.sendOverlayMessage(BuildWand.tr(key, args));
+        player.displayClientMessage(BuildWand.tr(key, args), true);
     }
 
     enum Stop {

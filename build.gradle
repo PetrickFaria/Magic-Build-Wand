@@ -6,21 +6,21 @@ plugins {
     id 'java'
     id 'idea'
     id 'eclipse'
-    id 'net.minecraftforge.gradle' version '[7.0.17,8)'
+    id 'net.minecraftforge.gradle' version '[7.0.3,8)'
 }
 
-version = '1.0.9'
+version = '1.0.10'
 group = 'io.github.petrickfaria.buildwand'
 base.archivesName = 'MagicBuildWand'
 
-def minecraftVersion = '26.4.1'
-def forgeVersion = '68.0.1'
-def javaVersion = 25
+def minecraftVersion = '1.21.11'
+def forgeVersion = '61.2.6'
+def javaVersion = 21
 def forgeMajor = forgeVersion.tokenize('.')[0].toInteger()
 def modMetadata = [modVersion: version, minecraftVersion: minecraftVersion,
                    forgeVersion: forgeVersion, loaderRange: "[${forgeMajor},${forgeMajor + 1})"]
 
-// Mojang ships Java 25 to end users in 26.1+, so your mod should target Java 25.
+// Mojang ships Java 21 to end users in 1.20.5+, so your mod should target Java 21.
 java.toolchain.languageVersion = JavaLanguageVersion.of(javaVersion)
 
 tasks.named('processResources') {
@@ -41,6 +41,8 @@ tasks.named('compileGameTestJava', JavaCompile) {
 }
 
 minecraft {
+    mappings channel: 'official', version: minecraftVersion
+
     runs {
         configureEach {
             workingDir = layout.projectDirectory.dir('run')
@@ -61,7 +63,7 @@ minecraft {
     }
 }
 
-// Forge 68 discovers the mod from its classpath root. Overlay the test classes
+// Forge discovers the mod from its classpath root. Overlay the test classes
 // and data in a separate directory so the published mod never includes them.
 def mainClasses = tasks.named('compileJava', JavaCompile).flatMap { it.destinationDirectory }
 def gameTestClassesDir = tasks.named('compileGameTestJava', JavaCompile).flatMap { it.destinationDirectory }
@@ -90,7 +92,7 @@ repositories {
 
 dependencies {
     implementation minecraft.dependency("net.minecraftforge:forge:${minecraftVersion}-${forgeVersion}")
-    annotationProcessor 'net.minecraftforge:eventbus-validator:7.0.6'
+    annotationProcessor 'net.minecraftforge:eventbus-validator:7.0.5'
 }
 
 tasks.withType(JavaCompile).configureEach {

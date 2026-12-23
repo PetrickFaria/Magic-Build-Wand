@@ -25,6 +25,7 @@ import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -93,8 +94,8 @@ public final class WandGameTests {
                 CommonListenerCookie.createInitial(getGameProfile(), false));
         }
 
-        @Override public void sendOverlayMessage(Component text) {
-            if (text.getContents() instanceof TranslatableContents contents) lastMessage = contents.getKey();
+        @Override public void displayClientMessage(Component text, boolean overlay) {
+            if (overlay && text.getContents() instanceof TranslatableContents contents) lastMessage = contents.getKey();
         }
     }
 
@@ -135,7 +136,7 @@ public final class WandGameTests {
     }
 
     private static void unloadTestChunks(ServerLevel level, List<ChunkPos> added) {
-        for (ChunkPos chunk : added) level.setChunkForced(chunk.x(), chunk.z(), false);
+        for (ChunkPos chunk : added) level.setChunkForced(chunk.x, chunk.z, false);
     }
 
     private static int countBlocks(ServerLevel level, BlockPos min, BlockPos max, Block block) {
@@ -152,7 +153,7 @@ public final class WandGameTests {
 
     @GameTest(structure = "buildwand:empty")
     public static void registrationRecipesPersistenceAndXp(GameTestHelper test) {
-        require(net.minecraftforge.fml.ModList.getModContainerById("buildwand").orElseThrow()
+        require(net.minecraftforge.fml.ModList.get().getModContainerById("buildwand").orElseThrow()
             .getModInfo().getDisplayName().equals("MagicBuildWand"), "public name with the original internal mod ID");
         int[] capacities = {250, 500, 1_000, 5_000, 10_000, 25_000, 1_000_000};
         int[] legacyDurabilities = {125, 250, 500, 1_250, 2_500, 5_000, 5_000_000};
@@ -174,7 +175,7 @@ public final class WandGameTests {
             var recipeKey = ResourceKey.create(Registries.RECIPE, BuildWand.id(tier + "_build_wand"));
             var recipe = test.getLevel().recipeAccess().byKey(recipeKey).orElseThrow().value();
             require(recipe instanceof ShapedRecipe shaped && recipe.getType() == RecipeType.CRAFTING
-                && shaped.assemble(CraftingInput.EMPTY).getItem() == item, "recipe: " + tier);
+                && shaped.assemble(CraftingInput.EMPTY, test.getLevel().registryAccess()).getItem() == item, "recipe: " + tier);
         }
         var player = player(test);
         var stack = player.getMainHandItem();
@@ -1054,16 +1055,16 @@ public final class WandGameTests {
         level.setBlockAndUpdate(start.east(4), Blocks.GOLD_BLOCK.defaultBlockState());
         level.setBlockAndUpdate(end, Blocks.STONE.defaultBlockState());
 
-        var villager = net.minecraft.world.entity.EntityTypes.VILLAGER.create(level, EntitySpawnReason.COMMAND);
-        var zombie = net.minecraft.world.entity.EntityTypes.ZOMBIE.create(level, EntitySpawnReason.COMMAND);
-        var stand = net.minecraft.world.entity.EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
+        var villager = EntityType.VILLAGER.create(level, EntitySpawnReason.COMMAND);
+        var zombie = EntityType.ZOMBIE.create(level, EntitySpawnReason.COMMAND);
+        var stand = EntityType.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
         var entities = List.of(villager, zombie, stand);
         for (int i = 0; i < entities.size(); i++) {
             var entity = entities.get(i);
             Vec3 center = Vec3.atBottomCenterOf(start.east(i + 1));
             entity.setPos(center.x, center.y, center.z);
             entity.setNoGravity(true);
-            entity.setInvulnerableTime(120);
+            entity.invulnerableTime = 120;
             entity.blocksBuilding = true;
             level.addFreshEntity(entity);
         }

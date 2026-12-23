@@ -1,10 +1,12 @@
 package io.github.petrickfaria.buildwand;
 
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
 import net.minecraftforge.common.extensions.IForgeMenuType;
 import net.minecraftforge.fml.common.Mod;
@@ -20,6 +22,8 @@ import java.util.Map;
 public final class BuildWand {
     public static final String ID = "buildwand";
     static final String NAME = "MagicBuildWand";
+    private static final ResourceKey<CreativeModeTab> TOOLS_TAB = ResourceKey.create(Registries.CREATIVE_MODE_TAB,
+        Identifier.withDefaultNamespace("tools_and_utilities"));
     private static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, ID);
     private static final DeferredRegister<MenuType<?>> MENUS = DeferredRegister.create(ForgeRegistries.MENU_TYPES, ID);
     static final Map<String, RegistryObject<Item>> WANDS = new LinkedHashMap<>();
@@ -48,7 +52,7 @@ public final class BuildWand {
         WandNetwork.register();
         WandServer.register();
         BuildCreativeModeTabContentsEvent.BUS.addListener(event -> {
-            if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
+            if (event.getTabKey() == TOOLS_TAB) {
                 WANDS.values().forEach(wand -> event.accept(wand.get()));
             }
         });

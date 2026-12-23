@@ -1,8 +1,8 @@
 # MagicBuildWand
 
-Esta branch é para Minecraft Java Edition 26.4.1 com Forge 68.0.1 e Java 25. Instale o JAR na pasta `mods` do cliente e também na do servidor em partidas multiplayer.
+Esta branch é para Minecraft Java Edition 1.21.11 com Forge 61.2.6 e Java 21. Instale o JAR na pasta `mods` do cliente e também na do servidor em partidas multiplayer.
 
-Para Minecraft 26.4.1, baixe o JAR identificado por `MC26.4.1-Forge68.0.1`. O arquivo `MagicBuildWand-1.0.7.jar` da release `v1.0.7` exige Minecraft 1.19.2 e Forge 43.5.0.
+Para Minecraft 1.21.11, baixe o JAR identificado por `MC1.21.11-Forge61.2.6`. O arquivo `MagicBuildWand-1.0.7.jar` da release `v1.0.7` exige Minecraft 1.19.2 e Forge 43.5.0.
 
 MagicBuildWand usa o ID interno `buildwand` e conserva os registros, ferramentas, configurações e durabilidade das varinhas salvas nas versões anteriores.
 
@@ -30,7 +30,7 @@ MagicBuildWand usa o ID interno `buildwand` e conserva os registros, ferramentas
 ./gradlew runServer
 ```
 
-O JAR é gerado em `build/libs/MagicBuildWand-1.0.9-MC26.4.1-Forge68.0.1.jar`. Os sete PNGs de 32 × 32 ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica os sprites, os metadados do JAR e se o arquivo contém todas as classes compiladas para Java 25.
+O JAR é gerado em `build/libs/MagicBuildWand-1.0.10-MC1.21.11-Forge61.2.6.jar`. Os sete PNGs de 32 × 32 ficam em `src/main/resources/assets/buildwand/textures/item`. `releaseBuild` verifica os sprites, os metadados do JAR e se o arquivo contém todas as classes compiladas para Java 21.
 
 ## Limites da compilação atual
 

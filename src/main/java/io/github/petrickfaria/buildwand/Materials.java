@@ -6,7 +6,6 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.util.Prediction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Mob;
@@ -131,7 +130,7 @@ final class Materials {
     static void give(ServerPlayer player, ItemStack stack) {
         ItemStack remainder = stack.copy();
         player.getInventory().add(remainder);
-        if (!remainder.isEmpty()) player.drop(remainder, false, Prediction.SERVER_ONLY);
+        if (!remainder.isEmpty()) player.drop(remainder, false);
     }
 
     static List<ItemStack> totals(List<ItemStack> stacks) {
