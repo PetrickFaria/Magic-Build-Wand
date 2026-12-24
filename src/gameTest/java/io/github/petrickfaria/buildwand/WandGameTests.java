@@ -1332,6 +1332,7 @@ public final class WandGameTests {
         level.setBlockAndUpdate(renews, Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(originalSource, Blocks.WATER.defaultBlockState());
         select(player, start, end);
+        require(WandServer.busy(player), "queued the flow test: " + player.lastMessage);
         test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "created the central source"))
             .thenExecute(() -> {
                 require(waterSource(level, center), "central block is a source: " + level.getBlockState(center));
