@@ -3,6 +3,7 @@ package io.github.petrickfaria.buildwand;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -54,6 +55,21 @@ final class PreviewMesh implements AutoCloseable {
     private final ByteBufferBuilder lineStorage = new ByteBufferBuilder(65_536);
     private final List<BlockModelPart> parts = new ArrayList<>();
     private BufferBuilder modelBuffer;
+    private final VertexConsumer fluidBuffer = new VertexConsumer() {
+        @Override public VertexConsumer addVertex(float x, float y, float z) { modelBuffer.addVertex(x, y, z); return this; }
+        @Override public VertexConsumer setColor(int red, int green, int blue, int alpha) {
+            modelBuffer.setColor(red, green, blue, Math.round(alpha * MODEL_OPACITY));
+            return this;
+        }
+        @Override public VertexConsumer setColor(int argb) {
+            return setColor(argb >> 16 & 255, argb >> 8 & 255, argb & 255, argb >>> 24);
+        }
+        @Override public VertexConsumer setUv(float u, float v) { modelBuffer.setUv(u, v); return this; }
+        @Override public VertexConsumer setUv1(int u, int v) { modelBuffer.setUv1(u, v); return this; }
+        @Override public VertexConsumer setUv2(int u, int v) { modelBuffer.setUv2(u, v); return this; }
+        @Override public VertexConsumer setNormal(float x, float y, float z) { modelBuffer.setNormal(x, y, z); return this; }
+        @Override public VertexConsumer setLineWidth(float width) { return this; }
+    };
     private BufferBuilder lineBuffer;
     private final RandomSource random = RandomSource.create();
     private final PoseStack bakePose = new PoseStack();
@@ -147,7 +163,10 @@ final class PreviewMesh implements AutoCloseable {
             bakePose.translate(-0.002, -0.002, -0.002);
             bakePose.scale(1.004F, 1.004F, 1.004F);
         }
-        if (scheduled) {
+        if (scheduled && operation == Operation.PLACE && state.is(Blocks.WATER)) {
+            // The liquid renderer already emits coordinates relative to this section.
+            game.getBlockRenderer().renderLiquid(pos, view, fluidBuffer, state, state.getFluidState());
+        } else if (scheduled) {
             var model = game.getBlockRenderer().getBlockModel(state);
             random.setSeed(state.getSeed(pos));
             parts.clear();

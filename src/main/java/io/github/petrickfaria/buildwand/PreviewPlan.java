@@ -41,6 +41,7 @@ final class PreviewPlan {
     private final boolean creative;
     private final boolean contextualPlacement;
     private final boolean validMaterial;
+    private final boolean water;
     private final BlockItemStateProperties stateProperties;
     private final Iterator<BlockPos> positions;
     private final SimpleContainer tools;
@@ -67,8 +68,9 @@ final class PreviewPlan {
         this.limit = limit;
         this.contextualPlacement = contextualPlacement;
         operation = settings.operation();
-        validMaterial = Materials.validMaterial(material)
-            && ((BlockItem) material.getItem()).getBlock().isEnabled(level.enabledFeatures());
+        water = Materials.isWater(material);
+        validMaterial = water ? player.isCreative() && operation == Operation.PLACE
+            : Materials.validMaterial(material) && ((BlockItem) material.getItem()).getBlock().isEnabled(level.enabledFeatures());
         stateProperties = material.getOrDefault(DataComponents.BLOCK_STATE, BlockItemStateProperties.EMPTY);
         creative = player.isCreative();
         playerBounds = player.getBoundingBox();
@@ -121,9 +123,10 @@ final class PreviewPlan {
                 if (contextualPlacement) {
                     for (Direction direction : FACES) observe(pos.relative(direction));
                 }
-                after = Materials.placement(Materials.context(player, pos, hit, material, orientation), place);
+                after = water ? Materials.waterSource(level, pos)
+                    : Materials.placement(Materials.context(player, pos, hit, material, orientation), place);
                 if (after == null || after == before) continue;
-                after = stateProperties.apply(after);
+                if (!water) after = stateProperties.apply(after);
                 if (after == before) continue;
             }
 

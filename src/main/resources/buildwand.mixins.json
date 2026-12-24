@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "io.github.petrickfaria.buildwand.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["FlowingWaterMixin", "WaterChangeMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

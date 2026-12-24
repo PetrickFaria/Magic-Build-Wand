@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -102,7 +103,7 @@ final class WandServer {
             return;
         }
         ItemStack material = settings.operation() == Operation.DESTROY ? ItemStack.EMPTY
-            : Materials.choose(player, level.getBlockState(hit.getBlockPos()));
+            : Materials.choose(player, level.getBlockState(hit.getBlockPos()), settings.operation());
         if (settings.operation() != Operation.DESTROY && !Materials.validMaterial(material)) {
             say(player, "invalid_material");
             return;
@@ -248,8 +249,10 @@ final class WandServer {
         for (Work job : ACTIVE.values()) {
             job.chunks.close();
             if (job instanceof Build build) build.releaseWand();
+            job.history.releaseWater();
         }
         ACTIVE.clear();
+        HISTORY.values().forEach(History::releaseWater);
         HISTORY.clear();
     }
 
@@ -298,7 +301,8 @@ final class WandServer {
     }
 
     private static void remember(ServerPlayer player, History history) {
-        HISTORY.put(player.getUUID(), history);
+        History previous = HISTORY.put(player.getUUID(), history);
+        if (previous != null && previous != history) previous.releaseWater();
     }
 
     private abstract static class Work {
@@ -488,10 +492,11 @@ final class WandServer {
             int slot = destroy && !history.creative ? Materials.tool(tools, before, level, pos) : -1;
             if (destroy && !history.creative && slot < 0) return false;
             ItemStack tool = slot >= 0 ? tools.getItem(slot) : ItemStack.EMPTY;
-            var context = place ? Materials.context(player, pos, hit, Materials.one(material), orientation) : null;
+            boolean water = history.water != null;
+            var context = place && !water ? Materials.context(player, pos, hit, Materials.one(material), orientation) : null;
             BlockState predicted = null;
             if (place) {
-                predicted = Materials.placement(context, !destroy);
+                predicted = water ? Materials.waterSource(level, pos) : Materials.placement(context, !destroy);
                 if (predicted == null || predicted == before) return false;
             }
 
@@ -503,10 +508,13 @@ final class WandServer {
             List<ItemStack> loot = drops.items();
             if (place && !history.creative && !Materials.matches(source, material)) return false;
             int bundle = history.bundle(loot);
-            if (!changeBlock(player, pos, before, context, Blocks.AIR.defaultBlockState(), hit.getDirection(),
+            var target = water ? predicted : Blocks.AIR.defaultBlockState();
+            if (!changeBlock(player, pos, before, context, target, hit.getDirection(),
                 destroy ? null : predicted)) return false;
 
-            history.add(pos, before, level.getBlockState(pos), bundle, drops.experience());
+            BlockState placed = level.getBlockState(pos);
+            history.add(pos, before, placed, bundle, drops.experience());
+            if (water && placed.is(Blocks.WATER) && placed.getFluidState().isSource()) history.water.addSource(pos);
             // Keep the committed change even if a tool or mod callback fails during compensation.
             processed++;
             invalidate(level, pos, history);
@@ -538,10 +546,11 @@ final class WandServer {
 
         @Override void finish(Stop stop) {
             releaseWand();
+            if (history.water != null) history.water.paused = false;
             if (processed > 0) {
                 history.undoCursor = history.positions.size() - 1;
                 remember(player, history);
-            }
+            } else history.releaseWater();
             String key = stop != Stop.COMPLETE ? stop.message
                 : failed > 0 ? "completed_with_failures" : processed == 0 ? "nothing" : stop.message;
             var result = BuildWand.tr(key, processed, (long) invalid + occupied, failed);
@@ -558,12 +567,15 @@ final class WandServer {
         Undo(ServerPlayer player, History history) {
             super(player, history);
             cursor = history.undoCursor;
+            if (history.water != null) history.water.paused = true;
         }
 
         @Override Progress progress() {
-            int target = history.positions.size();
+            int spread = history.water == null ? 0 : history.water.spread.size();
+            int target = history.positions.size() + history.undoSpreadChecked + spread;
+            int pending = cursor + 1 + spread;
             return new Progress(true, history.undoRestored, target,
-                new Scan(target - cursor - 1, 0, history.undoSkipped, 0, cursor + 1, history.undoFailed));
+                new Scan(target - pending, 0, history.undoSkipped, 0, pending, history.undoFailed));
         }
 
         @Override Stop step(long deadline, int maxBlocks, int maxProbes) {
@@ -577,15 +589,44 @@ final class WandServer {
                     continue;
                 }
                 if (!chunks.ready(pos)) return chunks.timedOut() ? Stop.CHUNK_TIMEOUT : null;
-                Restore result = restore(cursor, pos);
-                switch (result) {
-                    case RESTORED -> history.undoRestored++;
-                    case SKIPPED -> history.undoSkipped++;
-                    case FAILED -> history.undoFailed++;
-                }
+                record(restore(cursor, pos));
                 cursor--;
             }
-            return cursor < 0 ? Stop.COMPLETE : null;
+            if (cursor >= 0) return null;
+            var water = history.water;
+            if (water == null) return Stop.COMPLETE;
+            // Once the direct sources are gone, restore the recorded spread in reverse order.
+            while (!water.spread.isEmpty() && work++ < maxBlocks && System.nanoTime() < deadline) {
+                long key = water.spread.lastLongKey();
+                BlockPos pos = BlockPos.of(key);
+                if (!inWorld(history.level, pos) || !history.level.mayInteract(player, pos)) {
+                    record(Restore.SKIPPED);
+                } else {
+                    if (!chunks.ready(pos)) return chunks.timedOut() ? Stop.CHUNK_TIMEOUT : null;
+                    record(restoreSpread(pos, water.spread.get(key)));
+                }
+                water.forget(key);
+                history.undoSpreadChecked++;
+            }
+            return water.spread.isEmpty() ? Stop.COMPLETE : null;
+        }
+
+        private void record(Restore result) {
+            switch (result) {
+                case RESTORED -> history.undoRestored++;
+                case SKIPPED -> history.undoSkipped++;
+                case FAILED -> history.undoFailed++;
+            }
+        }
+
+        private Restore restoreSpread(BlockPos pos, BlockState before) {
+            BlockState current = history.level.getBlockState(pos);
+            if (!current.getFluidState().is(FluidTags.WATER) || current == before
+                || !Materials.supported(current) || !Materials.supported(before)) return Restore.SKIPPED;
+            if (!allowBreak(player, pos, ItemStack.EMPTY, current)) return Restore.FAILED;
+            if (!changeBlock(player, pos, current, null, before, Direction.UP, null)) return Restore.FAILED;
+            invalidate(history.level, pos, history);
+            return Restore.RESTORED;
         }
 
         private Restore restore(int index, BlockPos pos) {
@@ -615,10 +656,11 @@ final class WandServer {
         }
 
         @Override void finish(Stop stop) {
-            if (cursor >= 0) {
+            if (history.water != null) history.water.paused = false;
+            if (cursor >= 0 || history.water != null && !history.water.spread.isEmpty()) {
                 history.undoCursor = cursor;
                 remember(player, history);
-            }
+            } else history.releaseWater();
             if (stop == Stop.COMPLETE) say(player, "undo_done", history.undoRestored, history.undoSkipped, history.undoFailed);
             else say(player, stop.message, history.undoRestored, history.undoSkipped, history.undoFailed);
         }
@@ -735,6 +777,8 @@ final class WandServer {
         int undoRestored;
         int undoSkipped;
         int undoFailed;
+        int undoSpreadChecked;
+        final WandWater.Journal water;
         final LongArrayList positions = new LongArrayList();
         final IntArrayList before = new IntArrayList();
         final IntArrayList after = new IntArrayList();
@@ -749,6 +793,7 @@ final class WandServer {
             this.creative = creative;
             this.material = material;
             index.defaultReturnValue(-1);
+            water = Materials.isWater(material) ? new WandWater.Journal(level, this::invalidate) : null;
             bundle(List.of());
         }
 
@@ -771,8 +816,14 @@ final class WandServer {
             xp.add(experience);
         }
 
-        void invalidate(BlockPos pos) {
-            int changed = index.get(pos.asLong());
+        void releaseWater() {
+            if (water != null) water.close();
+        }
+
+        void invalidate(BlockPos pos) { invalidate(pos.asLong()); }
+
+        private void invalidate(long pos) {
+            int changed = index.get(pos);
             if (changed >= 0) after.set(changed, -1);
         }
     }

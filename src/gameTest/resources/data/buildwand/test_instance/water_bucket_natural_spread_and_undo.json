@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:selection",
+  "structure": "buildwand:empty",
+  "function": "buildwand:water_bucket_natural_spread_and_undo",
+  "max_ticks": 500
+}

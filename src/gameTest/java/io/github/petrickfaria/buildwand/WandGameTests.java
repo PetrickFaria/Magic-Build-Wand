@@ -83,6 +83,9 @@ public final class WandGameTests {
             registry.register(BuildWand.id("geometry_has_both_halves_and_the_preview_reaches_radius150"), WandGameTests::geometryHasBothHalvesAndThePreviewReachesRadius150);
             registry.register(BuildWand.id("clear_pending_selection_without_cancelling_active_work"), WandGameTests::clearPendingSelectionWithoutCancellingActiveWork);
             registry.register(BuildWand.id("selection_survives_menu_edits"), WandGameTests::selectionSurvivesMenuEdits);
+            registry.register(BuildWand.id("water_bucket_all_tiers_and_shapes"), WandGameTests::waterBucketAllTiersAndShapes);
+            registry.register(BuildWand.id("water_bucket_capacity_and_survival"), WandGameTests::waterBucketCapacityAndSurvival);
+            registry.register(BuildWand.id("water_bucket_natural_spread_and_undo"), WandGameTests::waterBucketNaturalSpreadAndUndo);
             registry.register(BuildWand.id("place_through_mobs_but_not_other_blockers"), WandGameTests::placeThroughMobsButNotOtherBlockers);
             registry.register(BuildWand.id("place_through_the_center_of_all_six_faces"), WandGameTests::placeThroughTheCenterOfAllSixFaces);
             registry.register(BuildWand.id("radius75_build_reaches_both_ends_and_preserves_the_clicked_block"), WandGameTests::radius75BuildReachesBothEndsAndPreservesTheClickedBlock);
@@ -1183,6 +1186,179 @@ public final class WandGameTests {
         return points;
     }
 
+    private static boolean waterSource(ServerLevel level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        return state.is(Blocks.WATER) && state.getFluidState().isSource();
+    }
+
+    private static TestPlayer waterPlayer(ServerLevel level, String tier) {
+        var player = new TestPlayer(level);
+        player.setGameMode(GameType.CREATIVE);
+        player.getInventory().setItem(0, wand(tier));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.WATER_BUCKET));
+        return player;
+    }
+
+    private static void checkBucket(ServerPlayer player, String description) {
+        require(player.getOffhandItem().is(Items.WATER_BUCKET) && player.getOffhandItem().getCount() == 1
+            && Materials.count(player, new ItemStack(Items.WATER_BUCKET)) == 1
+            && Materials.count(player, new ItemStack(Items.BUCKET)) == 0, description);
+    }
+
+    public static void waterBucketAllTiersAndShapes(GameTestHelper test) {
+        var sequence = test.startSequence();
+        int tierIndex = 0;
+        for (String tier : BuildWand.WANDS.keySet()) {
+            for (ShapeMode shape : ShapeMode.values()) {
+                var settings = new WandSettings(Operation.PLACE, shape, tierIndex + 1, tierIndex % 2 == 0,
+                    3, Extension.values()[tierIndex % 3]);
+                var center = new BlockPos(6000 + tierIndex * 16, 120, -4500 + shape.ordinal() * 16);
+                checkWaterShape(test.getLevel(), sequence, tier, settings, center);
+            }
+            tierIndex++;
+        }
+        sequence.thenSucceed();
+    }
+
+    private static void checkWaterShape(ServerLevel level, net.minecraft.gametest.framework.GameTestSequence sequence,
+                                        String tier, WandSettings settings, BlockPos center) {
+        var player = waterPlayer(level, tier);
+        BlockPos last = settings.mode().twoPoints() ? center.offset(2, 1, 2) : center;
+        var expected = new HashSet<BlockPos>();
+        var placed = new HashSet<BlockPos>();
+        var chunks = new ArrayList<ChunkPos>();
+        Consumer<BlockEvent.EntityPlaceEvent> capture = event -> {
+            if (event.getEntity() == player && event.getPlacedBlock().is(Blocks.WATER)) {
+                require(placed.add(event.getPos().immutable()), "source was placed twice");
+            }
+        };
+        sequence.thenExecute(() -> {
+            chunks.addAll(loadTestChunks(level, center.offset(-5, 0, -5), center.offset(5, 0, 5)));
+            level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(last, Blocks.STONE.defaultBlockState());
+            if (settings.mode() == ShapeMode.AREA) level.setBlockAndUpdate(center.east(), Blocks.STONE.defaultBlockState());
+            settings.write(player.getMainHandItem());
+            player.setPos(last.getX() + 0.5, last.getY() + 1.1, last.getZ() + 0.5);
+            var hit = new BlockHitResult(Vec3.atCenterOf(last).add(0, 0.5, 0), Direction.UP, last, false);
+            preview(player, settings, center, hit, change -> {
+                if (!change.scheduled()) return;
+                require(change.after().is(Blocks.WATER) && change.after().getFluidState().isSource(), "preview predicts water sources");
+                expected.add(change.pos());
+            });
+            require(!expected.isEmpty(), "preview has positions for " + tier + " " + settings);
+            NeoForge.EVENT_BUS.addListener(capture);
+            if (settings.mode().twoPoints()) select(player, center, last);
+            else clickAbsolute(player, last, Direction.UP);
+            require(WandServer.busy(player), "queued " + tier + " " + settings);
+        }).thenWaitUntil(() -> require(!WandServer.busy(player), "finished " + tier + " " + settings))
+            .thenExecute(() -> {
+                NeoForge.EVENT_BUS.unregister(capture);
+                require(expected.equals(placed) && placed.stream().allMatch(pos -> waterSource(level, pos)),
+                    "all source coordinates match the preview for " + tier + " " + settings);
+                checkBucket(player, "placement preserved the creative water bucket");
+                WandServer.undo(player);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "undid " + tier + " " + settings))
+            .thenExecute(() -> {
+                require(placed.stream().noneMatch(pos -> waterSource(level, pos)), "undid the water sources");
+                require(level.getBlockState(center).is(Blocks.STONE) && level.getBlockState(last).is(Blocks.STONE),
+                    "kept the selection markers");
+                checkBucket(player, "undo preserved exactly one full bucket");
+                unloadTestChunks(level, chunks);
+            });
+    }
+
+    public static void waterBucketCapacityAndSurvival(GameTestHelper test) {
+        ServerLevel level = test.getLevel();
+        var player = waterPlayer(level, "wooden");
+        BlockPos first = new BlockPos(6700, 120, -4500);
+        BlockPos last = first.offset(39, 4, 19);
+        var chunks = loadTestChunks(level, first.offset(-1, 0, -1), last.offset(1, 0, 1));
+        level.setBlockAndUpdate(first, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(last, Blocks.STONE.defaultBlockState());
+        select(player, first, last);
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "wooden capacity reached"))
+            .thenExecute(() -> {
+                require(player.lastMessage.equals("buildwand.stop_capacity"), "wooden placement stopped at capacity");
+                require(countBlocks(level, first, last, Blocks.WATER) == 250, "wooden wand placed exactly 250 sources");
+                checkBucket(player, "wooden placement used no bucket");
+                WandServer.undo(player);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "wooden undo finished"))
+            .thenExecute(() -> {
+                require(countBlocks(level, first, last, Blocks.WATER) == 0, "wooden undo left no water");
+                player.getInventory().setItem(0, wand("netherite"));
+                select(player, first, last);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "large water placement finished"))
+            .thenExecute(() -> {
+                int sources = 0;
+                for (BlockPos pos : BlockPos.betweenClosed(first, last)) if (waterSource(level, pos)) sources++;
+                require(sources == 3998, "large build placed every source, got " + sources);
+                checkBucket(player, "large water placement used no buckets");
+                WandServer.undo(player);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "large water undo finished"))
+            .thenExecute(() -> {
+                require(countBlocks(level, first, last, Blocks.WATER) == 0, "large undo left no liquid in the volume");
+                checkBucket(player, "large undo kept exactly one full bucket");
+                player.setGameMode(GameType.SURVIVAL);
+                select(player, first, last);
+                require(!WandServer.busy(player) && player.lastMessage.equals("buildwand.invalid_material"),
+                    "survival retains the original rejection of buckets as a wand material");
+                require(countBlocks(level, first, last, Blocks.WATER) == 0, "survival made no sources");
+                checkBucket(player, "survival rejected placement without altering the bucket");
+                unloadTestChunks(level, chunks);
+            }).thenSucceed();
+    }
+
+    public static void waterBucketNaturalSpreadAndUndo(GameTestHelper test) {
+        ServerLevel level = test.getLevel();
+        var player = waterPlayer(level, "diamond");
+        BlockPos center = new BlockPos(6900, 120, -4500);
+        BlockPos start = center.north(), end = center.south();
+        BlockPos originalSource = center.east(2), renews = center.east();
+        BlockPos falling = center.below(2);
+        var chunks = loadTestChunks(level, center.offset(-6, 0, -6), center.offset(6, 0, 6));
+        // Keep the original source behind a temporary barrier until the queued placement finishes.
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-3, -1, -2), center.offset(3, -1, 2))) {
+            if (!pos.equals(center.below())) level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+        }
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-3, 0, -2), center.offset(3, 0, 2))) {
+            if (Math.abs(pos.getZ() - center.getZ()) == 2 || Math.abs(pos.getX() - center.getX()) == 3) {
+                level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+            }
+        }
+        level.setBlockAndUpdate(start, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(end, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(renews.north(), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(renews.south(), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(renews, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(originalSource, Blocks.WATER.defaultBlockState());
+        select(player, start, end);
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "created the central source"))
+            .thenExecute(() -> {
+                require(waterSource(level, center), "central block is a source: " + level.getBlockState(center));
+                level.setBlockAndUpdate(renews, Blocks.AIR.defaultBlockState());
+            }).thenWaitUntil(() -> {
+                require(waterSource(level, renews), "the spread formed a new source outside the selection: "
+                    + level.getBlockState(renews) + ", original " + level.getBlockState(originalSource)
+                    + ", waterfall " + level.getBlockState(falling)
+                    + ", ticking " + level.isPositionTickingWithEntitiesLoaded(ChunkPos.asLong(center)));
+                require(level.getFluidState(falling).is(net.minecraft.tags.FluidTags.WATER), "water flowed into a lower block");
+            }).thenExecute(() -> {
+                require(waterSource(level, originalSource), "the original source was untouched");
+                WandServer.undo(player);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "undo of the source and spread completed"))
+            .thenExecute(() -> {
+                require(!waterSource(level, center) && !waterSource(level, renews),
+                    "undo removed the direct and renewed sources");
+                require(level.getBlockState(falling).isAir(), "undo removed the water in the waterfall");
+                require(waterSource(level, originalSource), "undo kept the pre-existing source");
+                checkBucket(player, "spread and undo did not duplicate buckets");
+            }).thenExecuteAfter(12, () -> {
+                require(waterSource(level, originalSource) && !waterSource(level, renews),
+                    "original water kept behaving normally without regenerating the wand source");
+                unloadTestChunks(level, chunks);
+            }).thenSucceed();
+    }
+
     public static void selectionSurvivesMenuEdits(GameTestHelper test) {
         ServerLevel level = test.getLevel();
         BlockPos center = new BlockPos(3700, 120, -2700);
@@ -1568,7 +1744,7 @@ public final class WandGameTests {
                                        BlockHitResult hit, Consumer<PreviewPlan.Change> emit) {
         var wand = player.getMainHandItem();
         var material = settings.operation() == Operation.DESTROY ? ItemStack.EMPTY
-            : Materials.choose(player, player.level().getBlockState(hit.getBlockPos()));
+            : Materials.choose(player, player.level().getBlockState(hit.getBlockPos()), settings.operation());
         int limit = Materials.batchLimit(player, wand, ((WandItem) wand.getItem()).capacity, material);
         var plan = new PreviewPlan(player, settings, origin, hit, wand, material, limit, Materials.Orientation.capture(player), false);
         while (!plan.done) plan.advance(65_536, Long.MAX_VALUE, emit);

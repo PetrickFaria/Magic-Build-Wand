@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:selection",
+  "structure": "buildwand:empty",
+  "function": "buildwand:water_bucket_capacity_and_survival",
+  "max_ticks": 1800
+}

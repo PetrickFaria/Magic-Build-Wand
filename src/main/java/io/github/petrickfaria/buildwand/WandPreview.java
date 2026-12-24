@@ -97,7 +97,7 @@ final class WandPreview {
         boolean destroy = settings.operation() == Operation.DESTROY;
         boolean place = settings.operation() == Operation.PLACE;
         ItemStack material = destroy ? ItemStack.EMPTY
-            : Materials.choose(player, player.level().getBlockState(target.getBlockPos()));
+            : Materials.choose(player, player.level().getBlockState(target.getBlockPos()), settings.operation());
         if (!destroy && !Materials.validMaterial(material)) hint = BuildWand.tr("invalid_material");
         if (!player.isCreative() && WandItem.remaining(wand) == 0) hint = BuildWand.tr("depleted");
         int limit = Materials.batchLimit(player, wand, tier.capacity, material);

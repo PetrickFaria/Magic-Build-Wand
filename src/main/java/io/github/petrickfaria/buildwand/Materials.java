@@ -12,10 +12,13 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.DoublePlantBlock;
@@ -57,9 +60,12 @@ final class Materials {
         return copy;
     }
 
-    static ItemStack choose(Player player, BlockState clicked) {
+    static ItemStack choose(Player player, BlockState clicked, Operation operation) {
         ItemStack offhand = player.getOffhandItem();
-        if (!offhand.isEmpty()) return offhand.getItem() instanceof BlockItem ? one(offhand) : ItemStack.EMPTY;
+        if (!offhand.isEmpty()) {
+            return offhand.getItem() instanceof BlockItem || player.isCreative() && operation == Operation.PLACE && isWater(offhand)
+                ? one(offhand) : ItemStack.EMPTY;
+        }
         ItemStack result = new ItemStack(clicked.getBlock());
         return result.getItem() instanceof BlockItem ? result : ItemStack.EMPTY;
     }
@@ -79,8 +85,17 @@ final class Materials {
             && supported(state) && matchesDestructionFilter(state, filter);
     }
 
+    static boolean isWater(ItemStack material) {
+        return material.is(Items.WATER_BUCKET);
+    }
+
+    static BlockState waterSource(Level level, BlockPos pos) {
+        return level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, pos)
+            ? null : Blocks.WATER.defaultBlockState();
+    }
+
     static boolean validMaterial(ItemStack material) {
-        return material.getItem() instanceof BlockItem block && supported(block.getBlock().defaultBlockState());
+        return isWater(material) || material.getItem() instanceof BlockItem block && supported(block.getBlock().defaultBlockState());
     }
 
     static int batchLimit(Player player, ItemStack wand, int capacity, ItemStack material) {

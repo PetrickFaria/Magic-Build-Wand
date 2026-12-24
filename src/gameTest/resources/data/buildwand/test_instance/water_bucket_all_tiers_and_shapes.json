@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:selection",
+  "structure": "buildwand:empty",
+  "function": "buildwand:water_bucket_all_tiers_and_shapes",
+  "max_ticks": 2600
+}

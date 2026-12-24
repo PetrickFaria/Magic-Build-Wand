@@ -22,3 +22,6 @@ type="required"
 versionRange="[${minecraftVersion}]"
 ordering="NONE"
 side="BOTH"
+
+[[mixins]]
+config="buildwand.mixins.json"
