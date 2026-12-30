@@ -11,9 +11,12 @@ import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
+import java.util.ArrayList;
+
 final class WandMenu extends AbstractContainerMenu {
     static final int HOLLOW = 13, SOLID = 14, LESS = 15, MORE = 16, REPAIR = 17, UNDO = 18, CANCEL = 19;
     static final int FULL = 20, UPPER = 21, LOWER = 22;
+    static final int FIRST_NEW_FORMAT = 23, LAST_NEW_FORMAT = 25, TIPS = 26, PREVIEW_INFO = 27, CYCLE_EXTENT = 28;
     private static final int TOOL_COUNT = WandTools.COUNT;
     private static final int HOTBAR_START = TOOL_COUNT;
     private static final int BUSY = 1, UNDOING = 2, WAND_IN_USE = 4;
@@ -141,8 +144,16 @@ final class WandMenu extends AbstractContainerMenu {
     }
 
     @Override public boolean clickMenuButton(Player player, int id) {
-        if (!stillValid(player) || !(player instanceof ServerPlayer serverPlayer) || id < 0 || id > LOWER) return false;
-        if (id >= FULL && !WandSettings.read(wand()).mode().geometric()) return false;
+        if (!stillValid(player) || !(player instanceof ServerPlayer serverPlayer) || id < 0 || id > CYCLE_EXTENT) return false;
+        ShapeMode mode = WandSettings.read(wand()).mode();
+        if (id >= FULL && id <= LOWER && (!mode.extent() || mode == ShapeMode.PYRAMID && id == FULL)) return false;
+        if (id == TIPS && !mode.star() || id == CYCLE_EXTENT && mode != ShapeMode.STAR_3D) return false;
+        if (id == PREVIEW_INFO) {
+            boolean enabled = !WandItem.previewInfo(wand());
+            WandItem.updateData(wand(), tag -> tag.putBoolean("PreviewInfo", enabled));
+            syncWand(serverPlayer);
+            return true;
+        }
         if (id == CANCEL) {
             if (!busy()) return false;
             WandServer.cancel(serverPlayer);
@@ -169,21 +180,28 @@ final class WandMenu extends AbstractContainerMenu {
         int planes = old.planes();
         boolean hollow = old.hollow();
         int length = old.length();
+        int tips = old.tips();
         Extension extension = old.extension();
         if (id < 3) operation = Operation.values()[id];
-        else if (id < 10) {
-            var target = WandSettings.forMode(wand(), ShapeMode.values()[id - 3]);
+        else if (id < 10 || id >= FIRST_NEW_FORMAT && id <= LAST_NEW_FORMAT) {
+            int index = id < 10 ? id - 3 : ShapeMode.PYRAMID.ordinal() + id - FIRST_NEW_FORMAT;
+            var target = WandSettings.forMode(wand(), ShapeMode.values()[index]);
             mode = target.mode();
             hollow = target.hollow();
             extension = target.extension();
-        } else if (id < 13 && mode.planar()) {
-            int updated = planes ^ (1 << (id - 10));
+            planes = target.planes();
+            tips = target.tips();
+        } else if (id < 13 && mode.oriented()) {
+            int mask = 1 << (id - 10);
+            int updated = mode == ShapeMode.STAR_3D ? mask : planes ^ mask;
             if (updated != 0) planes = updated;
         } else if ((id == HOLLOW || id == SOLID) && mode.geometric()) hollow = id == HOLLOW;
         else if ((id == LESS || id == MORE) && mode == ShapeMode.DIRECTION) {
             length = Math.min(25, Math.max(1, length + (id == LESS ? -1 : 1)));
-        } else if (id >= FULL) extension = Extension.values()[id - FULL];
-        var updated = new WandSettings(operation, mode, planes, hollow, length, extension);
+        } else if (id >= FULL && id <= LOWER) extension = Extension.values()[id - FULL];
+        else if (id == CYCLE_EXTENT) extension = Extension.values()[(extension.ordinal() + 1) % Extension.values().length];
+        else if (id == TIPS) tips = switch (tips) { case 4 -> 5; case 5 -> 6; case 6 -> 8; default -> 4; };
+        var updated = new WandSettings(operation, mode, planes, hollow, length, extension, tips);
         if (updated.equals(old)) return;
         updated.write(wand());
         if (old.operation() != operation) {
@@ -192,7 +210,33 @@ final class WandMenu extends AbstractContainerMenu {
                 tools.takeTools(inventory);
             } else if (old.operation() == Operation.DESTROY) WandServer.returnTools(player, wand(), tools);
         }
-        // The player can close the screen before a menu-specific slot update arrives.
+        syncWand(player);
+    }
+
+    void savePalette(ServerPlayer player, boolean enabled, int[] references, int[] weights) {
+        if (!stillValid(player)) return;
+        var previous = MaterialPalette.read(wand(), player.level().registryAccess());
+        var entries = new ArrayList<MaterialPalette.Entry>(MaterialPalette.SIZE);
+        for (int i = 0; i < MaterialPalette.SIZE; i++) {
+            int ref = references[i], weight = weights[i];
+            if (ref < -1 || ref >= MaterialPalette.SIZE + Inventory.INVENTORY_SIZE || weight > 100
+                || ref == -1 && weight != 0) return;
+            ItemStack stack = ref == -1 ? ItemStack.EMPTY : ref < MaterialPalette.SIZE ? previous.entry(ref).stack()
+                : inventory.getItem(ref - MaterialPalette.SIZE);
+            if (ref >= 0 && !MaterialPalette.accepts(stack, player.level())) {
+                player.displayClientMessage(BuildWand.tr("palette_inventory_changed"), true);
+                return;
+            }
+            entries.add(new MaterialPalette.Entry(stack.isEmpty() ? ItemStack.EMPTY : Materials.one(stack), weight));
+        }
+        var palette = new MaterialPalette(enabled, entries);
+        if (enabled && !palette.valid(player.level())) return;
+        palette.write(wand(), player.level().registryAccess());
+        syncWand(player);
+    }
+
+    private void syncWand(ServerPlayer player) {
+        // This also updates the client if the wand menu is closing.
         player.connection.send(new ClientboundSetPlayerInventoryPacket(held, wand().copy()));
     }
 }

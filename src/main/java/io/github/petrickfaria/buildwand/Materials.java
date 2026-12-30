@@ -118,6 +118,14 @@ final class Materials {
         return available;
     }
 
+    static int available(Player player, ItemStack template) {
+        int count = matches(player.getOffhandItem(), template) ? player.getOffhandItem().getCount() : 0;
+        for (ItemStack stack : player.getInventory().getNonEquipmentItems()) {
+            if (matches(stack, template)) count += stack.getCount();
+        }
+        return count;
+    }
+
     static ItemStack source(Player player, ItemStack template) {
         if (matches(player.getOffhandItem(), template)) return player.getOffhandItem();
         for (ItemStack stack : player.getInventory().getNonEquipmentItems()) {

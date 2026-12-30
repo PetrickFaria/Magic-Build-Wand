@@ -21,6 +21,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.item.ToolMaterial;
 import net.minecraft.resources.Identifier;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -67,11 +69,25 @@ public final class WandGameTests {
     private static final ResourceKey<Item> FIXTURE_PICKAXE = ResourceKey.create(Registries.ITEM,
         Identifier.fromNamespaceAndPath("wand_test_tools", "fixture_pickaxe"));
 
+    private static final Identifier FIXTURE_MATERIAL_ID = Identifier.fromNamespaceAndPath("wand_test_materials", "limestone");
+    private static final ResourceKey<Block> FIXTURE_BLOCK = ResourceKey.create(Registries.BLOCK, FIXTURE_MATERIAL_ID);
+    private static final ResourceKey<Item> FIXTURE_MATERIAL = ResourceKey.create(Registries.ITEM, FIXTURE_MATERIAL_ID);
+
     @SubscribeEvent
     public static void registerTests(RegisterEvent event) {
-        event.register(Registries.ITEM, registry -> registry.register(FIXTURE_PICKAXE,
-            new Item(new Item.Properties().setId(FIXTURE_PICKAXE).pickaxe(ToolMaterial.IRON, 1, -2.8f))));
+        event.register(Registries.BLOCK, registry -> registry.register(FIXTURE_BLOCK,
+            new Block(BlockBehaviour.Properties.of().setId(FIXTURE_BLOCK).strength(2))));
+        event.register(Registries.ITEM, registry -> {
+            registry.register(FIXTURE_PICKAXE, new Item(new Item.Properties().setId(FIXTURE_PICKAXE)
+                .pickaxe(ToolMaterial.IRON, 1, -2.8f)));
+            registry.register(FIXTURE_MATERIAL, new BlockItem(BuiltInRegistries.BLOCK.getValue(FIXTURE_MATERIAL_ID),
+                new Item.Properties().setId(FIXTURE_MATERIAL)));
+        });
         event.register(Registries.TEST_FUNCTION, registry -> {
+            registry.register(BuildWand.id("new_shape_geometry"), WandGameTests::newShapeGeometry);
+            registry.register(BuildWand.id("large_star_palette"), WandGameTests::largeStarPalette);
+            registry.register(BuildWand.id("palette_preview_survival_and_undo"), WandGameTests::palettePreviewSurvivalAndUndo);
+            registry.register(BuildWand.id("palette_creative_replace_and_destroy_filter"), WandGameTests::paletteCreativeReplaceAndDestroyFilter);
             registry.register(BuildWand.id("new_wand_defaults_and_legacy_settings"), WandGameTests::newWandDefaultsAndLegacySettings);
             registry.register(BuildWand.id("giant_shapes_across_unloaded_chunks_and_undo"), WandGameTests::giantShapesAcrossUnloadedChunksAndUndo);
             registry.register(BuildWand.id("automatic_tools_inventory_and_manual_slots"), WandGameTests::automaticToolsInventoryAndManualSlots);
@@ -198,6 +214,220 @@ public final class WandGameTests {
 
     private static void settings(ServerPlayer player, Operation operation, ShapeMode mode) {
         new WandSettings(operation, mode, 1, false, 1, Extension.FULL).write(player.getMainHandItem());
+    }
+
+    public static void newShapeGeometry(GameTestHelper test) {
+        var level = test.getLevel();
+        var origin = new BlockPos(6980, 130, 3100);
+        var hit = new BlockHitResult(Vec3.atCenterOf(origin.east(5)), Direction.UP, origin.east(5), false);
+        var up = new WandSettings(Operation.PLACE, ShapeMode.PYRAMID, 1, false, 1, Extension.UPPER);
+        var down = new WandSettings(Operation.PLACE, ShapeMode.PYRAMID, 1, true, 1, Extension.LOWER);
+        var solid = geometry(level, origin, hit, up);
+        var hollow = geometry(level, origin, hit, down);
+        require(solid.size() == 286, "11, 9, 7, 5, 3 and 1 square layers");
+        require(solid.contains(BlockPos.ZERO.above(5)) && solid.stream().noneMatch(pos -> pos.getY() < 0), "upright pyramid");
+        require(hollow.contains(BlockPos.ZERO.below(5)) && !hollow.contains(BlockPos.ZERO.below(1)), "inverted hollow pyramid");
+        require(connected(hollow), "pyramid exterior connected");
+        for (int tips : new int[]{4, 5, 6, 8}) {
+            for (int plane : new int[]{1, 2, 4}) {
+                var edge = plane == 4 ? origin.south(14) : origin.east(14);
+                var aim = new BlockHitResult(Vec3.atCenterOf(edge), Direction.UP, edge, false);
+                var planar = new WandSettings(Operation.PLACE, ShapeMode.STAR_2D, plane, false, 1, Extension.FULL, tips);
+                var volume = new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, plane, false, 1, Extension.FULL, tips);
+                var shell = new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, plane, true, 1, Extension.FULL, tips);
+                var outline = new WandSettings(Operation.PLACE, ShapeMode.STAR_2D, plane, true, 1, Extension.FULL, tips);
+                var section = geometry(level, origin, aim, planar);
+                var border = geometry(level, origin, aim, outline);
+                var voxels = geometry(level, origin, aim, volume);
+                var surface = geometry(level, origin, aim, shell);
+                require(connected(border) && !border.contains(BlockPos.ZERO), "closed planar outline " + tips + "/" + plane);
+                require(connected(surface) && !surface.contains(BlockPos.ZERO) && voxels.containsAll(surface),
+                    "connected volumetric shell " + tips + "/" + plane);
+                var axis = plane == 2 ? Direction.SOUTH : plane == 4 ? Direction.EAST : Direction.UP;
+                var depth = new int[2 * StarShape.halfDepth(14) + 1];
+                for (var pos : voxels) {
+                    int offset = axis.getAxis().choose(pos.getX(), pos.getY(), pos.getZ());
+                    require(voxels.contains(pos.relative(axis, -2 * offset)), "front and back symmetry");
+                    if (offset == 0) require(section.contains(pos), "central section matches the planar star");
+                    depth[offset + depth.length / 2]++;
+                }
+                require(depth[depth.length / 2] == section.size() && depth[0] == 1 && depth[1] > depth[0],
+                    "center identical and progressive taper");
+                var upper = geometry(level, origin, aim,
+                    new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, plane, false, 1, Extension.UPPER, tips));
+                var lower = geometry(level, origin, aim,
+                    new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, plane, false, 1, Extension.LOWER, tips));
+                require(upper.stream().noneMatch(pos -> pos.getY() < 0)
+                    && lower.stream().noneMatch(pos -> pos.getY() > 0)
+                    && upper.containsAll(voxels.stream().filter(pos -> pos.getY() >= 0).toList())
+                    && lower.containsAll(voxels.stream().filter(pos -> pos.getY() <= 0).toList()),
+                    "star halves use the world vertical axis");
+            }
+        }
+        var giant = new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, 1, true, 1, Extension.FULL, 8);
+        var giantEdge = origin.east(140);
+        var footprint = Selection.footprint(level, giant, origin, giantEdge);
+        require(footprint.width() == 281 && footprint.height() == 113, "giant dimensions and proportional depth");
+        test.succeed();
+    }
+
+    private static boolean connected(Set<BlockPos> positions) {
+        var left = new HashSet<>(positions);
+        var pending = new java.util.ArrayDeque<BlockPos>();
+        var first = positions.iterator().next();
+        left.remove(first);
+        pending.add(first);
+        while (!pending.isEmpty()) {
+            BlockPos next = pending.remove();
+            for (Direction side : Direction.values()) {
+                BlockPos adjacent = next.relative(side);
+                if (left.remove(adjacent)) pending.add(adjacent);
+            }
+        }
+        return left.isEmpty();
+    }
+
+    public static void largeStarPalette(GameTestHelper test) {
+        var level = test.getLevel();
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        var wand = wand("netherite");
+        player.getInventory().setItem(0, wand);
+        var settings = new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, 1, false, 1, Extension.FULL, 8);
+        settings.write(wand);
+        BlockPos center = new BlockPos(9060, 230, 4120);
+        int radius = 45;
+        BlockPos edge = center.east(radius);
+        var chunks = loadTestChunks(level, center.offset(-radius, 0, -radius), center.offset(radius, 0, radius));
+        level.setBlockAndUpdate(center, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(edge, Blocks.STONE.defaultBlockState());
+        var palette = new MaterialPalette(true, List.of(new MaterialPalette.Entry(new ItemStack(Items.GLASS), 55),
+            new MaterialPalette.Entry(new ItemStack(Items.ORANGE_STAINED_GLASS), 45)));
+        palette.write(wand, level.registryAccess());
+        var hit = new BlockHitResult(Vec3.atCenterOf(edge).add(0, 0.5, 0), Direction.UP, edge, false);
+        player.setPos(edge.getX() + 0.5, edge.getY() + 1.1, edge.getZ() + 0.5);
+        var predicted = new HashMap<BlockPos, BlockState>();
+        var plan = preview(player, settings, center, hit, change -> {
+            if (change.scheduled()) predicted.put(change.pos(), change.after());
+        });
+        require(predicted.size() > 30_000 && java.util.Arrays.equals(plan.needed, palette.quotas(predicted.size())),
+            "large star preview with exact shares");
+        select(player, center, edge);
+        player.setPos(edge.getX() + 0.5, 300, edge.getZ() + 0.5);
+        var progress = WandServer.progress(player);
+        require(progress != null && progress.processed() < predicted.size(), "large star is scheduled in batches");
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "large star finished"))
+            .thenExecute(() -> {
+                predicted.forEach((pos, state) -> require(level.getBlockState(pos) == state,
+                    "large star follows preview at " + pos));
+                WandServer.undo(player);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "large star undo finished"))
+            .thenExecute(() -> {
+                for (var pos : predicted.keySet()) require(level.getBlockState(pos).isAir(), "undo restored large star air");
+                unloadTestChunks(level, chunks);
+            }).thenSucceed();
+    }
+
+    public static void palettePreviewSurvivalAndUndo(GameTestHelper test) {
+        var level = test.getLevel();
+        var player = player(test);
+        var wand = player.getMainHandItem();
+        settings(player, Operation.PLACE, ShapeMode.FILL);
+        var first = new BlockPos(2020, 200, -4040);
+        var end = first.east(9);
+        var chunks = loadTestChunks(level, first, end);
+        level.setBlockAndUpdate(first, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(end, Blocks.STONE.defaultBlockState());
+        var glass = new ItemStack(Items.GLASS);
+        var limestone = new ItemStack(BuiltInRegistries.ITEM.getValue(FIXTURE_MATERIAL_ID));
+        var palette = new MaterialPalette(true, List.of(new MaterialPalette.Entry(glass, 50), new MaterialPalette.Entry(limestone, 50)));
+        palette.write(wand, level.registryAccess());
+        var saved = reload(test, wand);
+        require(MaterialPalette.read(saved, level.registryAccess()).valid(level), "saved and loaded palette");
+        require(!MaterialPalette.read(wand("diamond"), level.registryAccess()).enabled(), "palette only affects its own wand");
+        require(java.util.Arrays.equals(palette.quotas(7), new int[]{4, 3}), "largest remainders keep the total");
+        player.getInventory().setItem(9, new ItemStack(Items.GLASS, 4));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS, 1));
+        player.getInventory().setItem(10, limestone.copyWithCount(2));
+        var predicted = new HashMap<BlockPos, BlockState>();
+        var hit = new BlockHitResult(Vec3.atCenterOf(end).add(0, 0.5, 0), Direction.UP, end, false);
+        player.setPos(first.getX() + 0.5, first.getY() + 1.1, first.getZ() + 0.5);
+        clickAbsolute(player, first, Direction.UP);
+        var anchor = WandItem.Anchor.get(wand, level);
+        var menu = new WandMenu(5, player.getInventory(), 0, true);
+        player.containerMenu = menu;
+        editWithPoint(player, menu, WandMenu.PREVIEW_INFO, anchor);
+        var refs = new int[9];
+        java.util.Arrays.fill(refs, -1);
+        refs[0] = 0;
+        refs[1] = MaterialPalette.SIZE + 10;
+        var weights = new int[9];
+        weights[0] = weights[1] = 50;
+        menu.savePalette(player, true, refs, weights);
+        require(anchor.equals(WandItem.Anchor.get(wand, level)) && player.getInventory().getItem(10).getCount() == 2,
+            "palette edits preserve the anchor and source stacks");
+        player.doCloseContainer();
+
+        player.setPos(end.getX() + 0.5, end.getY() + 1.1, end.getZ() + 0.5);
+        var plan = preview(player, WandSettings.read(wand), first, hit, change -> {
+            if (change.scheduled()) predicted.put(change.pos(), change.after());
+        });
+        require(java.util.Arrays.equals(plan.needed, new int[]{4, 4})
+            && java.util.Arrays.equals(plan.missing, new int[]{0, 2}) && predicted.size() == 6,
+            "preview counts each resource and leaves unavailable assignments empty");
+        clickAbsolute(player, end, Direction.UP);
+        test.startSequence()
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "palette build finished"))
+            .thenExecute(() -> {
+                for (int i = 1; i < 9; i++) {
+                    BlockPos pos = first.east(i);
+                    require(level.getBlockState(pos) == predicted.getOrDefault(pos, Blocks.AIR.defaultBlockState()),
+                        "world follows preview at " + pos);
+                }
+                require(Materials.available(player, glass) == 1 && Materials.available(player, limestone) == 0
+                    && WandItem.wear(wand) == 6, "spent exactly the placed blocks and durability");
+                WandServer.undo(player);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "palette undo finished"))
+            .thenExecute(() -> {
+                for (int i = 1; i < 9; i++) require(level.getBlockState(first.east(i)).isAir(), "undo restored air");
+                require(Materials.available(player, glass) == 5 && Materials.available(player, limestone) == 2,
+                    "undo returned the actual two materials");
+                unloadTestChunks(level, chunks);
+            }).thenSucceed();
+    }
+
+    public static void paletteCreativeReplaceAndDestroyFilter(GameTestHelper test) {
+        var level = test.getLevel();
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        var wand = player.getMainHandItem();
+        var first = new BlockPos(7980, 129, 3110);
+        var end = first.east(9);
+        var chunks = loadTestChunks(level, first, end);
+        for (var pos : BlockPos.betweenClosed(first, end)) level.setBlockAndUpdate(pos, Blocks.DIRT.defaultBlockState());
+        var palette = new MaterialPalette(true, List.of(new MaterialPalette.Entry(new ItemStack(Items.GLASS), 70),
+            new MaterialPalette.Entry(new ItemStack(Items.GOLD_BLOCK), 20),
+            new MaterialPalette.Entry(new ItemStack(Items.STONE), 10)));
+        palette.write(wand, level.registryAccess());
+        settings(player, Operation.REPLACE, ShapeMode.FILL);
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.BRICKS));
+        select(player, first, end);
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "creative palette replacement finished"))
+            .thenExecute(() -> {
+                require(countBlocks(level, first, end, Blocks.GLASS) == 7
+                    && countBlocks(level, first, end, Blocks.GOLD_BLOCK) == 2
+                    && countBlocks(level, first, end, Blocks.STONE) == 1, "creative replacement honors exact quotas without inventory");
+                require(player.getOffhandItem().is(Items.BRICKS), "palette takes priority");
+                settings(player, Operation.DESTROY, ShapeMode.FILL);
+                player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
+                select(player, first, end);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "filtered destruction finished"))
+            .thenExecute(() -> {
+                require(countBlocks(level, first, end, Blocks.AIR) == 7
+                    && countBlocks(level, first, end, Blocks.GOLD_BLOCK) == 2
+                    && countBlocks(level, first, end, Blocks.STONE) == 1, "enabled palette leaves destruction filter unchanged");
+                unloadTestChunks(level, chunks);
+            }).thenSucceed();
     }
 
     public static void newWandDefaultsAndLegacySettings(GameTestHelper test) {
@@ -679,6 +909,7 @@ public final class WandGameTests {
         var level = test.getLevel();
         BlockPos first = test.absolutePos(BASE.above(10));
         BlockPos last = first.offset(5, 5, 7);
+        var chunks = loadTestChunks(level, first, last);
         int volume = 288;
         var sequence = test.startSequence();
         for (Operation operation : Operation.values()) {
@@ -708,7 +939,7 @@ public final class WandGameTests {
                     require(WandItem.wear(player.getMainHandItem()) == 0, "creative does not wear the wand");
                 });
         }
-        sequence.thenSucceed();
+        sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
     }
 
     public static void radius125SphereCancelAndUndo(GameTestHelper test) {
@@ -1237,7 +1468,7 @@ public final class WandGameTests {
         BlockPos middle = start.east(), end = start.east(2);
         var chunks = loadTestChunks(level, start.offset(-3, 0, -3), start.offset(3, 0, 3));
         var sequence = test.startSequence();
-        for (ShapeMode mode : ShapeMode.values()) {
+        for (ShapeMode mode : WandLayout.FORMAT_ORDER) {
             sequence.thenExecute(() -> {
                 level.setBlockAndUpdate(start, Blocks.STONE.defaultBlockState());
                 level.setBlockAndUpdate(middle, Blocks.STONE.defaultBlockState());
@@ -1591,7 +1822,9 @@ public final class WandGameTests {
         }
         editWithPoint(player, menu, Operation.PLACE.ordinal(), original);
         for (ShapeMode mode : ShapeMode.values()) {
-            editWithPoint(player, menu, mode.ordinal() + 3, original);
+            int format = mode.ordinal() < ShapeMode.PYRAMID.ordinal() ? mode.ordinal() + 3
+                : WandMenu.FIRST_NEW_FORMAT + mode.ordinal() - ShapeMode.PYRAMID.ordinal();
+            editWithPoint(player, menu, format, original);
             require(WandSettings.read(stack).mode() == mode, "selected " + mode);
             if (mode.planar()) {
                 for (int plane : new int[]{11, 12, 10}) editWithPoint(player, menu, plane, original);
@@ -1600,9 +1833,14 @@ public final class WandGameTests {
                 require(WandSettings.read(stack).planes() == 1, "restored the XZ plane");
             }
             if (mode.geometric()) {
-                for (int option : new int[]{WandMenu.SOLID, WandMenu.HOLLOW, WandMenu.UPPER, WandMenu.LOWER, WandMenu.FULL}) {
-                    editWithPoint(player, menu, option, original);
+                editWithPoint(player, menu, WandMenu.SOLID, original);
+                editWithPoint(player, menu, WandMenu.HOLLOW, original);
+                if (mode.extent()) {
+                    editWithPoint(player, menu, WandMenu.UPPER, original);
+                    editWithPoint(player, menu, WandMenu.LOWER, original);
+                    if (mode != ShapeMode.PYRAMID) editWithPoint(player, menu, WandMenu.FULL, original);
                 }
+                if (mode.star()) editWithPoint(player, menu, WandMenu.TIPS, original);
             }
             if (mode == ShapeMode.DIRECTION) {
                 editWithPoint(player, menu, WandMenu.MORE, original);
@@ -1933,7 +2171,8 @@ public final class WandGameTests {
     private static PreviewPlan preview(TestPlayer player, WandSettings settings, BlockPos origin,
                                        BlockHitResult hit, Consumer<PreviewPlan.Change> emit) {
         var wand = player.getMainHandItem();
-        var material = settings.operation() == Operation.DESTROY ? ItemStack.EMPTY
+        var material = settings.operation() == Operation.DESTROY || MaterialPalette.active(player, wand, settings.operation()).enabled()
+            ? ItemStack.EMPTY
             : Materials.choose(player, player.level().getBlockState(hit.getBlockPos()), settings.operation());
         int limit = Materials.batchLimit(player, wand, ((WandItem) wand.getItem()).capacity, material);
         var plan = new PreviewPlan(player, settings, origin, hit, wand, material, limit, Materials.Orientation.capture(player), false);

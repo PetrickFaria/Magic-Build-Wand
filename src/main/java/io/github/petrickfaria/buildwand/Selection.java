@@ -49,22 +49,38 @@ final class Selection {
     static Footprint footprint(Level level, WandSettings settings, BlockPos anchor, BlockPos end) {
         BlockPos delta = end.subtract(anchor);
         if (settings.mode() == ShapeMode.FILL) {
-            return new Footprint(anchor, Box.between(BlockPos.ZERO, delta).clipHeight(level, anchor), settings, 0, 0);
+            return new Footprint(anchor, Box.between(BlockPos.ZERO, delta).clipHeight(level, anchor), settings, 0, 0, null);
         }
         long limit = voxelLimit(settings, squaredRadius(settings, delta));
         int radius = (int) Math.sqrt(limit);
-        Box bounds = new Box(-radius, -radius, -radius, radius, radius, radius)
-            .clipHeight(level, anchor).clipExtension(settings.extension());
-        return new Footprint(anchor, bounds, settings, radius, limit);
+        int depth = StarShape.halfDepth(radius);
+        int x = settings.mode() == ShapeMode.STAR_3D && settings.planes() == 4 ? depth : radius;
+        int y = settings.mode() == ShapeMode.STAR_3D && settings.planes() == 1 ? depth : radius;
+        int z = settings.mode() == ShapeMode.STAR_3D && settings.planes() == 2 ? depth : radius;
+        if (settings.mode() == ShapeMode.STAR_2D) {
+            x = settings.planes() == 4 ? 0 : radius;
+            y = settings.planes() == 1 ? 0 : radius;
+            z = settings.planes() == 2 ? 0 : radius;
+        }
+        Box bounds = new Box(-x, -y, -z, x, y, z).clipHeight(level, anchor).clipExtension(settings.extension());
+        return new Footprint(anchor, bounds, settings, radius, limit, settings.mode().star() ? new StarShape(settings.tips(), radius, true) : null);
     }
 
-    record Footprint(BlockPos origin, Box bounds, WandSettings settings, int radius, long limit) {
+    record Footprint(BlockPos origin, Box bounds, WandSettings settings, int radius, long limit, StarShape star) {
         boolean contains(int x, int y, int z) {
             x -= origin.getX();
             y -= origin.getY();
             z -= origin.getZ();
-            return bounds.contains(x, y, z) && includes(settings, limit, x, y, z);
+            return bounds.contains(x, y, z) && includesOffset(x, y, z);
         }
+
+        boolean includesOffset(int x, int y, int z) {
+            return includes(settings, limit, star, radius, x, y, z);
+        }
+
+        long width() { return (long) bounds.x1 - bounds.x0 + 1; }
+        long height() { return (long) bounds.y1 - bounds.y0 + 1; }
+        long depth() { return (long) bounds.z1 - bounds.z0 + 1; }
 
         // Solid 3D shapes are convex. Their farthest box corner is sufficient for testing a whole section.
         boolean containsSection(BlockPos section) {
@@ -160,6 +176,7 @@ final class Selection {
         int x = Math.abs(delta.getX());
         int y = Math.abs(delta.getY());
         int z = Math.abs(delta.getZ());
+        if (settings.mode() == ShapeMode.PYRAMID) return square(Math.max(x, z));
         if (settings.mode() == ShapeMode.CUBE) return square(Math.max(x, Math.max(y, z)));
         if (settings.mode() == ShapeMode.SPHERE) return norm(x, y, z);
         long radius = 0;
@@ -170,7 +187,7 @@ final class Selection {
     }
 
     private static long projectedRadius(ShapeMode mode, int a, int b) {
-        return mode == ShapeMode.CIRCLE ? norm(a, b, 0) : square(Math.max(a, b));
+        return (mode == ShapeMode.CIRCLE || mode.star()) ? norm(a, b, 0) : square(Math.max(a, b));
     }
 
     private static long square(int value) { return (long) value * value; }
@@ -185,10 +202,11 @@ final class Selection {
     }
 
     static boolean includes(WandSettings settings, int radius, int x, int y, int z) {
-        return includes(settings, voxelLimit(settings, square(radius)), x, y, z);
+        return includes(settings, voxelLimit(settings, square(radius)),
+            settings.mode().star() ? new StarShape(settings.tips(), radius, false) : null, radius, x, y, z);
     }
 
-    private static boolean includes(WandSettings settings, long limit, int x, int y, int z) {
+    private static boolean includes(WandSettings settings, long limit, StarShape star, int radius, int x, int y, int z) {
         int a = Math.abs(x), b = Math.abs(y), c = Math.abs(z);
         int edge = Math.max(a, Math.max(b, c));
         Extension extension = settings.extension();
@@ -206,6 +224,23 @@ final class Selection {
                 || (xy && disk(x, y, limit, settings.hollow()))
                 || (yz && disk(y, z, limit, settings.hollow()));
             case SQUARE -> square(edge) <= limit && (!settings.hollow() || square(edge) == limit) && (xz || xy || yz);
+            case PYRAMID -> {
+                int side = radius - b;
+                int horizontal = Math.max(a, c);
+                yield extension.includes(y) && horizontal <= side
+                    && (!settings.hollow() || b == 0 || horizontal >= side - 1);
+            }
+            case STAR_2D -> (xz && star.includes(x, -z, 0, radius, 0, settings.hollow()))
+                || (xy && star.includes(x, y, 0, radius, 0, settings.hollow()))
+                || (yz && star.includes(z, y, 0, radius, 0, settings.hollow()));
+            case STAR_3D -> {
+                int depth = StarShape.halfDepth(radius);
+                yield extension.includes(y) && switch (settings.planes()) {
+                    case 2 -> star.includes(x, y, z, radius, depth, settings.hollow());
+                    case 4 -> star.includes(z, y, x, radius, depth, settings.hollow());
+                    default -> star.includes(x, -z, y, radius, depth, settings.hollow());
+                };
+            }
             default -> false;
         };
     }
@@ -405,7 +440,7 @@ final class Selection {
         private final Box limits;
         private final WandSettings settings;
         private final int radius;
-        private final long squaredRadius;
+        private final Footprint footprint;
         private final int end;
         private int shell;
         private Box slice;
@@ -416,13 +451,13 @@ final class Selection {
             origin = footprint.origin;
             limits = footprint.bounds;
             settings = footprint.settings;
-            squaredRadius = footprint.limit;
+            this.footprint = footprint;
             radius = footprint.radius;
             this.end = limits.size() == 0 ? -1 : Math.max(Math.max(-limits.x0, limits.x1),
                 Math.max(Math.max(-limits.y0, limits.y1), Math.max(-limits.z0, limits.z1)));
             if (settings.hollow() && (settings.mode() == ShapeMode.CUBE || settings.mode() == ShapeMode.SQUARE)) {
                 shell = radius;
-            } else if (settings.hollow() && radius > 0) {
+            } else if (settings.hollow() && settings.mode() == ShapeMode.CIRCLE && radius > 0) {
                 shell = (int) ((radius - 1) / Math.sqrt(settings.mode() == ShapeMode.SPHERE ? 3 : 2));
             }
         }
@@ -436,7 +471,7 @@ final class Selection {
                 for (int y = limits.y0; y <= limits.y1; y++) {
                     for (int z = limits.z0; z <= limits.z1; z++) {
                         for (int x = limits.x0; x <= limits.x1; x++) {
-                        if (includes(settings, squaredRadius, x, y, z) && ++count >= limit) return limit;
+                        if (footprint.includesOffset(x, y, z) && ++count >= limit) return limit;
                         }
                     }
                 }
@@ -520,7 +555,7 @@ final class Selection {
 
         @Override public BlockPos next() {
             if (!hasNext()) throw new java.util.NoSuchElementException();
-            BlockPos pos = includes(settings, squaredRadius, x, y, z) ? origin.offset(x, y, z) : null;
+            BlockPos pos = footprint.includesOffset(x, y, z) ? origin.offset(x, y, z) : null;
             canSkipRun = x < slice.x1;
             advanceX();
             return pos;

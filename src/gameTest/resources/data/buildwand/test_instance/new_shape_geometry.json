@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:palette_and_shapes",
+  "structure": "buildwand:empty",
+  "function": "buildwand:new_shape_geometry",
+  "max_ticks": 400
+}

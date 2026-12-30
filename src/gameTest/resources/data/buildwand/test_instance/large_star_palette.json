@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:palette_and_shapes",
+  "structure": "buildwand:empty",
+  "function": "buildwand:large_star_palette",
+  "max_ticks": 6000
+}

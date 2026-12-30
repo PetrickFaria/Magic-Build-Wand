@@ -1,6 +1,7 @@
 package io.github.petrickfaria.buildwand;
 
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
@@ -22,10 +23,39 @@ final class WandNetwork {
         @Override public Type<CancelSelection> type() { return TYPE; }
     }
 
+    private record PaletteEdit(int menuId, boolean enabled, int[] references, int[] weights) implements CustomPacketPayload {
+        private static final Type<PaletteEdit> TYPE = new Type<>(BuildWand.id("palette_edit"));
+        private static final StreamCodec<FriendlyByteBuf, PaletteEdit> CODEC = StreamCodec.of(
+            (buffer, message) -> {
+                buffer.writeVarInt(message.menuId).writeBoolean(message.enabled);
+                for (int i = 0; i < MaterialPalette.SIZE; i++) {
+                    buffer.writeByte(message.references[i]).writeByte(message.weights[i]);
+                }
+            },
+            buffer -> {
+                int id = buffer.readVarInt();
+                boolean enabled = buffer.readBoolean();
+                int[] references = new int[MaterialPalette.SIZE], weights = new int[MaterialPalette.SIZE];
+                for (int i = 0; i < MaterialPalette.SIZE; i++) {
+                    references[i] = buffer.readByte();
+                    weights[i] = buffer.readUnsignedByte();
+                }
+                return new PaletteEdit(id, enabled, references, weights);
+            });
+
+        @Override public Type<PaletteEdit> type() { return TYPE; }
+    }
+
     static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("6");
+        var registrar = event.registrar("7");
         registrar.playToServer(Open.TYPE, StreamCodec.unit(Open.INSTANCE), (message, context) -> {
             if (context.player() instanceof ServerPlayer player) open(player);
+        });
+        registrar.playToServer(PaletteEdit.TYPE, PaletteEdit.CODEC, (message, context) -> {
+            if (context.player() instanceof ServerPlayer player && player.containerMenu instanceof WandMenu menu
+                && menu.containerId == message.menuId) {
+                menu.savePalette(player, message.enabled, message.references, message.weights);
+            }
         });
         registrar.playToServer(CancelSelection.TYPE, StreamCodec.unit(CancelSelection.INSTANCE), (message, context) -> {
             if (context.player() instanceof ServerPlayer player) WandServer.cancelSelection(player);
@@ -34,6 +64,10 @@ final class WandNetwork {
 
     static void requestMenu() { ClientPacketDistributor.sendToServer(Open.INSTANCE); }
     static void cancelSelection() { ClientPacketDistributor.sendToServer(CancelSelection.INSTANCE); }
+
+    static void savePalette(int menuId, boolean enabled, int[] references, int[] weights) {
+        ClientPacketDistributor.sendToServer(new PaletteEdit(menuId, enabled, references, weights));
+    }
 
     private static void open(ServerPlayer player) {
         if (player.isSpectator() || !player.isAlive() || player.containerMenu instanceof WandMenu) return;

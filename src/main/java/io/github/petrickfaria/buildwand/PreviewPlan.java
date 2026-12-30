@@ -2,6 +2,7 @@ package io.github.petrickfaria.buildwand;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
@@ -37,6 +38,19 @@ final class PreviewPlan {
     private final Operation operation;
     private final ItemStack material;
     private final BlockItem filter;
+    final MaterialPalette palette;
+    final int[] available;
+    final int[] needed;
+    final int[] missing;
+    private final int[] remaining;
+    private final LongArrayList candidates;
+    private final BlockPos origin;
+    private final WandSettings settings;
+    private MaterialPalette.Assignment assignment;
+    private int paletteIndex;
+    boolean paletteWaitingForChunks;
+    private BlockPos minimum;
+    private BlockPos maximum;
     private final int limit;
     private final boolean creative;
     private final boolean contextualPlacement;
@@ -67,6 +81,8 @@ final class PreviewPlan {
         this.hit = hit;
         this.orientation = orientation;
         this.material = material;
+        this.origin = origin;
+        this.settings = settings;
         this.limit = limit;
         this.contextualPlacement = contextualPlacement;
         operation = settings.operation();
@@ -75,6 +91,12 @@ final class PreviewPlan {
             : Materials.validMaterial(material) && ((BlockItem) material.getItem()).getBlock().isEnabled(level.enabledFeatures());
         stateProperties = material.getOrDefault(DataComponents.BLOCK_STATE, BlockItemStateProperties.EMPTY);
         creative = player.isCreative();
+        palette = MaterialPalette.active(player, wand, operation);
+        available = creative ? new int[palette.entries().size()] : palette.available(player);
+        needed = new int[available.length];
+        missing = new int[available.length];
+        remaining = available.clone();
+        candidates = palette.enabled() ? new LongArrayList() : null;
         playerBounds = player.getBoundingBox();
         filter = operation == Operation.DESTROY ? Materials.destructionFilter(player.getOffhandItem()) : null;
         positions = Selection.positions(level, settings, origin, hit, orientation.horizontal(), this::observe);
@@ -98,20 +120,58 @@ final class PreviewPlan {
 
     void advance(int budget, long deadline, Consumer<Change> emit) {
         boolean place = operation == Operation.PLACE;
-        while (budget-- > 0 && System.nanoTime() < deadline && positions.hasNext()) {
+        while (budget-- > 0 && System.nanoTime() < deadline) {
+            boolean hasPosition = positions.hasNext();
+            if (candidates != null) {
+                if (assignment == null && (!hasPosition || candidates.size() >= limit)) {
+                    assignment = palette.assign(candidates.size(), origin, settings);
+                }
+                if (assignment != null && paletteIndex < candidates.size()) {
+                    emitPalette(BlockPos.of(candidates.getLong(paletteIndex++)), assignment.next(), emit);
+                    continue;
+                }
+            }
+            if (!hasPosition) {
+                done = true;
+                return;
+            }
             BlockPos pos = positions.next();
             if (pos == null || level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) continue;
             if (!level.isLoaded(pos)) {
                 missingChunks.add(ChunkPos.asLong(pos));
+                if (candidates != null && assignment == null && candidates.size() < limit) paletteWaitingForChunks = true;
                 Selection.skipUnloadedRun(positions, pos);
                 continue;
             }
             selected++;
+            if (minimum == null) minimum = maximum = pos.immutable();
+            else {
+                int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+                if (x < minimum.getX() || y < minimum.getY() || z < minimum.getZ()) {
+                    minimum = new BlockPos(Math.min(minimum.getX(), x), Math.min(minimum.getY(), y), Math.min(minimum.getZ(), z));
+                }
+                if (x > maximum.getX() || y > maximum.getY() || z > maximum.getZ()) {
+                    maximum = new BlockPos(Math.max(maximum.getX(), x), Math.max(maximum.getY(), y), Math.max(maximum.getZ(), z));
+                }
+            }
             BlockState before = level.getBlockState(pos);
             observe(pos, before);
             if (!Materials.canTarget(operation, before, filter)
                 || player instanceof ServerPlayer server && !WandServer.available(server, pos)) continue;
 
+            if (candidates != null) {
+                if (originalTools != null && (before.getDestroySpeed(level, pos) < 0
+                    || Materials.tool(originalTools, before, level, pos) < 0)) continue;
+                if (candidates.size() < limit) candidates.add(pos.asLong());
+                else {
+                    BlockState after = placeMaterial(pos, palette.entry(0).stack());
+                    if (after != null && after != before) {
+                        eligible++;
+                        emit.accept(new Change(pos, before, after, false));
+                    }
+                }
+                continue;
+            }
             boolean scheduled = processable < limit;
             int tool = -1;
             float hardness = 0;
@@ -143,13 +203,55 @@ final class PreviewPlan {
             }
             emit.accept(new Change(pos, before, after, scheduled));
         }
-        done = !positions.hasNext();
+    }
+
+    boolean incomplete() { return !done || !missingChunks.isEmpty(); }
+
+    BlockPos dimensions() {
+        return minimum == null ? BlockPos.ZERO : maximum.subtract(minimum).offset(1, 1, 1);
+    }
+
+    private BlockState placeMaterial(BlockPos pos, ItemStack stack) {
+        if (contextualPlacement) for (Direction direction : FACES) observe(pos.relative(direction));
+        BlockState state = Materials.placement(Materials.context(player, pos, hit, stack, orientation),
+            operation == Operation.PLACE);
+        return state == null ? null : stack.getOrDefault(DataComponents.BLOCK_STATE, BlockItemStateProperties.EMPTY).apply(state);
+    }
+
+    private void emitPalette(BlockPos pos, int index, Consumer<Change> emit) {
+        if (!level.isLoaded(pos)) {
+            missingChunks.add(ChunkPos.asLong(pos));
+            return;
+        }
+        BlockState before = level.getBlockState(pos);
+        if (!Materials.canTarget(operation, before, filter)) return;
+        BlockState after = placeMaterial(pos, palette.entry(index).stack());
+        if (after == null || after == before) return;
+        if (paletteWaitingForChunks) {
+            eligible++;
+            emit.accept(new Change(pos, before, after, false));
+            return;
+        }
+        int tool = tools == null ? -1 : Materials.tool(tools, before, level, pos);
+        if (tools != null && tool < 0) return;
+        needed[index]++;
+        eligible++;
+        boolean scheduled = creative || remaining[index] > 0;
+        if (scheduled) {
+            if (!creative) remaining[index]--;
+            processable++;
+            if (tool >= 0 && before.getDestroySpeed(level, pos) != 0) useTool(tool);
+        } else missing[index]++;
+        emit.accept(new Change(pos, before, after, scheduled));
     }
 
     private void observe(BlockPos pos) {
         if (level.isOutsideBuildHeight(pos)) return;
         if (level.isLoaded(pos)) observe(pos, level.getBlockState(pos));
-        else missingChunks.add(ChunkPos.asLong(pos));
+        else {
+            missingChunks.add(ChunkPos.asLong(pos));
+            if (candidates != null && assignment == null && candidates.size() < limit) paletteWaitingForChunks = true;
+        }
     }
 
     private void useTool(int slot) {
@@ -184,6 +286,7 @@ final class PreviewPlan {
     }
 
     boolean inputsChanged(int budget) {
+        if (palette.enabled() && !creative && !java.util.Arrays.equals(available, palette.available(player))) return true;
         if (reserveSnapshot != null && !WandTools.sameReserve(reserveSnapshot, player.getInventory())) return true;
         for (var chunks = missingChunks.iterator(); chunks.hasNext();) {
             long chunk = chunks.nextLong();

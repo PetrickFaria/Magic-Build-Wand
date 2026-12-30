@@ -3,5 +3,5 @@
   "environment": "buildwand:queue",
   "structure": "buildwand:empty",
   "function": "buildwand:wood_capacity_counts_only_successful_changes_for_all_operations",
-  "max_ticks": 100
+  "max_ticks": 300
 }
