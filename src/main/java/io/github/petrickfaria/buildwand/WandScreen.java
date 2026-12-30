@@ -1,6 +1,8 @@
 package io.github.petrickfaria.buildwand;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -17,7 +19,16 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     private static final int PANEL = 0xFFC4C4C4, BORDER = 0xFF5E5E5E, DIVIDER = 0xFF999999;
     private static final int BUTTON = 0xFFA6A6A6, SELECTED = 0xFFABC69B, TEXT = 0xFF252525;
     private static final int BAR = 0xFF69A950;
-    private static final int GEOMETRY_ROW = 66, GEOMETRY_HEIGHT = 10, EXTENSION_ROW = 126;
+    private static final int TITLE_Y = 50;
+    private static final int PLAN_DIVIDER = 73, GEOMETRY_DIVIDER = 111;
+    private static final int GEOMETRY_TITLE = 76, EXTENSION_TITLE = 114;
+    private static final int GEOMETRY_ROW = 86, EXTENSION_ROW = 125, OPTION_STEP = 12, OPTION_HEIGHT = 11;
+    private static final int DIRECTION_TITLE = 94, DIRECTION_ROW = 107;
+    private static final Identifier[] TOOL_HINTS = {
+        Identifier.withDefaultNamespace("textures/item/stone_pickaxe.png"),
+        Identifier.withDefaultNamespace("textures/item/stone_shovel.png"),
+        Identifier.withDefaultNamespace("textures/item/stone_axe.png")
+    };
     private final OptionButton[] buttons = new OptionButton[WandMenu.LOWER + 1];
     private NumberFormat numbers;
 
@@ -38,19 +49,19 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             ShapeMode mode = FORMAT_ORDER.get(i);
             add(3 + mode.ordinal(), CENTER, row(i), COLUMN_WIDTH, label(mode));
         }
-        geometry(10, GEOMETRY_ROW, Component.literal("XZ"));
-        geometry(11, GEOMETRY_ROW + GEOMETRY_HEIGHT, Component.literal("XY"));
-        geometry(12, GEOMETRY_ROW + GEOMETRY_HEIGHT * 2, Component.literal("YZ"));
-        geometry(WandMenu.HOLLOW, 96, BuildWand.tr("hollow"));
-        geometry(WandMenu.SOLID, 106, BuildWand.tr("solid"));
+        plane(10, 0, "XZ");
+        plane(11, 22, "XY");
+        plane(12, 44, "YZ");
+        geometry(WandMenu.HOLLOW, GEOMETRY_ROW, BuildWand.tr("hollow"));
+        geometry(WandMenu.SOLID, GEOMETRY_ROW + OPTION_STEP, BuildWand.tr("solid"));
         for (Extension extension : Extension.values()) {
-            geometry(WandMenu.FULL + extension.ordinal(), EXTENSION_ROW + extension.ordinal() * GEOMETRY_HEIGHT,
+            geometry(WandMenu.FULL + extension.ordinal(), EXTENSION_ROW + extension.ordinal() * OPTION_STEP,
                 BuildWand.tr("extent_" + extension.name().toLowerCase(Locale.ROOT)));
         }
-        add(WandMenu.LESS, RIGHT, row(4) + 4, 16, Component.literal("-"));
-        add(WandMenu.MORE, RIGHT + COLUMN_WIDTH - 16, row(4) + 4, 16, Component.literal("+"));
-        add(WandMenu.REPAIR, LEFT, 182, 132, BuildWand.tr("repair", 0));
-        add(WandMenu.UNDO, 139, 182, 69, BuildWand.tr("undo"));
+        add(WandMenu.LESS, RIGHT, DIRECTION_ROW, 16, Component.literal("-"));
+        add(WandMenu.MORE, RIGHT + COLUMN_WIDTH - 16, DIRECTION_ROW, 16, Component.literal("+"));
+        add(WandMenu.REPAIR, LEFT, 186, 132, BuildWand.tr("repair", 0));
+        add(WandMenu.UNDO, 139, 186, 69, BuildWand.tr("undo"));
         add(WandMenu.CANCEL, LEFT, row(6), COLUMN_WIDTH, BuildWand.tr("cancel_short"));
     }
 
@@ -64,9 +75,19 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         buttons[id] = addRenderableWidget(new OptionButton(id, leftPos + x, topPos + y, width, BUTTON_HEIGHT, label));
     }
 
+    private void plane(int id, int offset, String label) {
+        int width = offset == 44 ? 22 : 21;
+        buttons[id] = addRenderableWidget(new OptionButton(id, leftPos + RIGHT + offset, topPos + TOP_ROW, width,
+            OPTION_HEIGHT, Component.literal(label)));
+    }
+
     private void geometry(int id, int y, Component label) {
         buttons[id] = addRenderableWidget(new OptionButton(id, leftPos + RIGHT, topPos + y, COLUMN_WIDTH,
-            GEOMETRY_HEIGHT, label));
+            OPTION_HEIGHT, label));
+    }
+
+    private int geometryOffset(WandSettings settings) {
+        return settings.mode().planar() ? 0 : -15;
     }
 
     private void updateButtons(ItemStack stack, WandSettings settings) {
@@ -82,12 +103,14 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         buttons[WandMenu.HOLLOW].selected = settings.hollow();
         buttons[WandMenu.SOLID].visible = settings.mode().geometric();
         buttons[WandMenu.SOLID].selected = !settings.hollow();
-        buttons[WandMenu.HOLLOW].setY(topPos + (settings.mode().planar() ? 96 : GEOMETRY_ROW));
-        buttons[WandMenu.SOLID].setY(buttons[WandMenu.HOLLOW].getY() + GEOMETRY_HEIGHT);
+        int offset = geometryOffset(settings);
+        buttons[WandMenu.HOLLOW].setY(topPos + GEOMETRY_ROW + offset);
+        buttons[WandMenu.SOLID].setY(topPos + GEOMETRY_ROW + OPTION_STEP + offset);
         for (Extension extension : Extension.values()) {
             OptionButton button = buttons[WandMenu.FULL + extension.ordinal()];
             button.visible = settings.mode().geometric();
             button.selected = settings.extension() == extension;
+            button.setY(topPos + EXTENSION_ROW + extension.ordinal() * OPTION_STEP + offset);
         }
         buttons[WandMenu.LESS].visible = settings.mode() == ShapeMode.DIRECTION;
         buttons[WandMenu.MORE].visible = settings.mode() == ShapeMode.DIRECTION;
@@ -132,16 +155,26 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
 
     @Override protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
         box(graphics, leftPos, topPos, WIDTH, HEIGHT, PANEL);
-        for (int i = 0; i < 9; i++) {
-            slot(graphics, i, TOOL_Y);
-            slot(graphics, i, HOTBAR_Y);
+        for (int i = 0; i < WandTools.COUNT; i++) {
+            int x = toolLeft(i);
+            slot(graphics, x, TOOL_Y);
+            if (menu.tools().getItem(i).isEmpty()) {
+                graphics.blit(RenderPipelines.GUI_TEXTURED, TOOL_HINTS[i], leftPos + x + 4, topPos + TOOL_Y + 4,
+                    0, 0, 14, 14, 16, 16, 16, 16, 0xB0808080);
+            }
         }
-        divider(graphics, LEFT, WIDTH - LEFT, 51);
-        divider(graphics, LEFT, WIDTH - LEFT, 158);
-        divider(graphics, LEFT, WIDTH - LEFT, 199);
+        for (int i = 0; i < 9; i++) slot(graphics, slotLeft(i), HOTBAR_Y);
+        divider(graphics, LEFT, WIDTH - LEFT, 46);
+        divider(graphics, LEFT, WIDTH - LEFT, 162);
+        divider(graphics, LEFT, WIDTH - LEFT, 200);
         ItemStack stack = menu.wand();
+        var settings = WandSettings.read(stack);
+        if (settings.mode().geometric()) {
+            if (settings.mode().planar()) divider(graphics, RIGHT, RIGHT + COLUMN_WIDTH, PLAN_DIVIDER);
+            divider(graphics, RIGHT, RIGHT + COLUMN_WIDTH, GEOMETRY_DIVIDER + geometryOffset(settings));
+        }
         if (!(stack.getItem() instanceof WandItem tier)) return;
-        int x = leftPos + LEFT, y = topPos + 177;
+        int x = leftPos + LEFT, y = topPos + 181;
         int width = WIDTH - 2 * LEFT;
         box(graphics, x, y, width, 4, 0xFF424242);
         int colored = (int) ((long) (width - 2) * WandItem.remaining(stack) / tier.durability);
@@ -149,15 +182,19 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     }
 
     @Override protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
-        drawCentered(graphics, Component.literal(BuildWand.NAME + " · ").append(title), WIDTH / 2, 5, WIDTH - 12);
-        drawCentered(graphics, BuildWand.tr("tools_label"), WIDTH / 2, 15, WIDTH - 12);
-        drawCentered(graphics, BuildWand.tr("operation_label"), LEFT + COLUMN_WIDTH / 2, 58, COLUMN_WIDTH);
-        drawCentered(graphics, BuildWand.tr("format_label"), CENTER + COLUMN_WIDTH / 2, 58, COLUMN_WIDTH);
+        drawCentered(graphics, Component.literal(BuildWand.NAME + " · ").append(title), WIDTH / 2, 2, WIDTH - 12);
+        drawCentered(graphics, BuildWand.tr("tools_label"), WIDTH / 2, 12, WIDTH - 12);
+        drawCentered(graphics, BuildWand.tr("operation_label"), LEFT + COLUMN_WIDTH / 2, TITLE_Y, COLUMN_WIDTH);
+        drawCentered(graphics, BuildWand.tr("format_label"), CENTER + COLUMN_WIDTH / 2, TITLE_Y, COLUMN_WIDTH);
         WandSettings settings = WandSettings.read(menu.wand());
-        drawCentered(graphics, BuildWand.tr(settings.mode().geometric() && !settings.mode().planar()
-            ? "geometry_label" : "planes_label"), RIGHT + COLUMN_WIDTH / 2, 58, COLUMN_WIDTH);
+        int rightCenter = RIGHT + COLUMN_WIDTH / 2;
+        if (settings.mode().planar()) {
+            drawCentered(graphics, BuildWand.tr("planes_label"), rightCenter, TITLE_Y, COLUMN_WIDTH);
+        }
         if (settings.mode().geometric()) {
-            drawCentered(graphics, BuildWand.tr("extent_label"), RIGHT + COLUMN_WIDTH / 2, 117, COLUMN_WIDTH);
+            int offset = geometryOffset(settings);
+            drawCentered(graphics, BuildWand.tr("geometry_label"), rightCenter, GEOMETRY_TITLE + offset, COLUMN_WIDTH);
+            drawCentered(graphics, BuildWand.tr("extent_label"), rightCenter, EXTENSION_TITLE + offset, COLUMN_WIDTH);
         }
         drawCentered(graphics, BuildWand.tr("hotbar_label"), WIDTH / 2, 204, WIDTH - 12);
 
@@ -167,19 +204,21 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         Component durability = BuildWand.tr("menu_durability", numbers.format(WandItem.remaining(stack)),
             numbers.format(tier.durability));
         if (font.width(capacity) + font.width(durability) + 6 <= WIDTH - 2 * LEFT) {
-            graphics.drawString(font, capacity, LEFT, 164, TEXT, false);
-            drawRight(graphics, durability, 164);
+            graphics.drawString(font, capacity, LEFT, 168, TEXT, false);
+            drawRight(graphics, durability, 168);
         } else {
-            graphics.drawString(font, capacity, LEFT, 159, TEXT, false);
-            drawRight(graphics, BuildWand.tr("durability_label"), 159);
-            drawRight(graphics, Component.literal(numbers.format(WandItem.remaining(stack))
-                + "/" + numbers.format(tier.durability)), 168);
+            Component amount = Component.literal(numbers.format(WandItem.remaining(stack))
+                + "/" + numbers.format(tier.durability));
+            int capacityY = font.width(capacity) + font.width(amount) + 2 <= WIDTH - 2 * LEFT ? 168 : 164;
+            graphics.drawString(font, capacity, LEFT, capacityY, TEXT, false);
+            drawRight(graphics, BuildWand.tr("durability_label"), 164);
+            drawRight(graphics, amount, 173);
         }
 
         if (settings.mode() == ShapeMode.DIRECTION) {
-            drawCentered(graphics, BuildWand.tr("direction_count"), RIGHT + COLUMN_WIDTH / 2, row(3) + 4, COLUMN_WIDTH);
+            drawCentered(graphics, BuildWand.tr("direction_count"), RIGHT + COLUMN_WIDTH / 2, DIRECTION_TITLE, COLUMN_WIDTH);
             drawCentered(graphics, Component.literal(Integer.toString(settings.length())),
-                RIGHT + COLUMN_WIDTH / 2, row(4) + 6, COLUMN_WIDTH - 34);
+                RIGHT + COLUMN_WIDTH / 2, DIRECTION_ROW + 2, COLUMN_WIDTH - 34);
         }
         if (menu.busy()) drawProgress(graphics);
     }
@@ -201,8 +240,8 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         graphics.drawString(font, line.getString(), center - font.width(line) / 2, y, TEXT, false);
     }
 
-    private void slot(GuiGraphics graphics, int index, int y) {
-        int x = leftPos + slotLeft(index);
+    private void slot(GuiGraphics graphics, int x, int y) {
+        x += leftPos;
         y += topPos;
         box(graphics, x, y, SLOT_SIZE, SLOT_SIZE, 0xFF8B8B8B);
         graphics.fill(x + 1, y + SLOT_SIZE - 2, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, 0xFFA2A2A2);
@@ -240,15 +279,15 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             boolean hover = active && (isHovered() || isFocused());
             int fillColor = selected ? (hover ? 0xFFBAD3AB : SELECTED) : (hover ? 0xFFB6B6B6 : BUTTON);
             box(graphics, x, y, width, height, fillColor);
-            int extra = plane ? 9 : 0;
+            int extra = plane ? 6 : 0;
             int textWidth = font.width(getMessage());
             int start = x + (width - textWidth - extra) / 2;
             if (plane) {
-                int squareY = y + (height - 6) / 2;
-                box(graphics, start, squareY, 6, 6, selected ? 0xFF2885C7 : BUTTON);
+                int squareY = y + (height - 5) / 2;
+                box(graphics, start, squareY, 5, 5, selected ? 0xFF2885C7 : BUTTON);
                 if (selected) {
                     graphics.fill(start + 1, squareY + 3, start + 3, squareY + 4, 0xFFFFFFFF);
-                    graphics.fill(start + 3, squareY + 2, start + 5, squareY + 3, 0xFFFFFFFF);
+                    graphics.fill(start + 3, squareY + 2, start + 4, squareY + 3, 0xFFFFFFFF);
                 }
             }
             graphics.drawString(font, getMessage(), start + extra, y + (height - 8) / 2, active || selected ? TEXT : 0xFF555555, false);

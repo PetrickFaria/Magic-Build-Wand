@@ -20,6 +20,15 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ToolMaterial;
+import net.minecraft.resources.Identifier;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.ContainerHelper;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.GameType;
@@ -55,11 +64,20 @@ public final class WandGameTests {
     private static final BlockPos BASE = new BlockPos(3, 1, 3);
     private static final BlockPos TARGET = BASE.above();
 
+    private static final ResourceKey<Item> FIXTURE_PICKAXE = ResourceKey.create(Registries.ITEM,
+        Identifier.fromNamespaceAndPath("wand_test_tools", "fixture_pickaxe"));
+
     @SubscribeEvent
     public static void registerTests(RegisterEvent event) {
+        event.register(Registries.ITEM, registry -> registry.register(FIXTURE_PICKAXE,
+            new Item(new Item.Properties().setId(FIXTURE_PICKAXE).pickaxe(ToolMaterial.IRON, 1, -2.8f))));
         event.register(Registries.TEST_FUNCTION, registry -> {
             registry.register(BuildWand.id("new_wand_defaults_and_legacy_settings"), WandGameTests::newWandDefaultsAndLegacySettings);
             registry.register(BuildWand.id("giant_shapes_across_unloaded_chunks_and_undo"), WandGameTests::giantShapesAcrossUnloadedChunksAndUndo);
+            registry.register(BuildWand.id("automatic_tools_inventory_and_manual_slots"), WandGameTests::automaticToolsInventoryAndManualSlots);
+            registry.register(BuildWand.id("legacy_nine_tools_survive_full_inventory"), WandGameTests::legacyNineToolsSurviveFullInventory);
+            registry.register(BuildWand.id("mixed_destruction_defers_tool_return"), WandGameTests::mixedDestructionDefersToolReturn);
+            registry.register(BuildWand.id("cancelled_destruction_returns_tools"), WandGameTests::cancelledDestructionReturnsTools);
             registry.register(BuildWand.id("registration_recipes_persistence_and_xp"), WandGameTests::registrationRecipesPersistenceAndXp);
             registry.register(BuildWand.id("place_torch_offhand_and_undo"), WandGameTests::placeTorchOffhandAndUndo);
             registry.register(BuildWand.id("replace_break_loot_and_restricted_undo"), WandGameTests::replaceBreakLootAndRestrictedUndo);
@@ -110,8 +128,8 @@ public final class WandGameTests {
         return ItemStack.CODEC.parse(ops, ItemStack.CODEC.encodeStart(ops, stack).getOrThrow()).getOrThrow();
     }
 
-    private static net.minecraft.world.SimpleContainer tools(GameTestHelper test, ItemStack stack) {
-        return WandItem.tools(stack, test.getLevel().registryAccess());
+    private static WandTools tools(GameTestHelper test, ItemStack stack) {
+        return new WandTools(stack, test.getLevel().registryAccess());
     }
 
     private static final class TestPlayer extends ServerPlayer {
@@ -248,7 +266,8 @@ public final class WandGameTests {
         var player = player(test);
         var stack = player.getMainHandItem();
         var tools = tools(test, stack);
-        for (int slot = 0; slot < 9; slot++) tools.setItem(slot, new ItemStack(Items.IRON_PICKAXE));
+        var stored = List.of(Items.IRON_PICKAXE, Items.IRON_SHOVEL, Items.IRON_AXE);
+        for (int slot = 0; slot < stored.size(); slot++) tools.setItem(slot, new ItemStack(stored.get(slot)));
         require(!tools.canPlaceItem(0, new ItemStack(Items.DIAMOND_SWORD)), "tool filter");
         WandItem.updateData(stack, tag -> tag.putInt("Wear", 125));
         var options = new WandSettings(Operation.REPLACE, ShapeMode.CIRCLE, 7, true, 25, Extension.FULL);
@@ -257,7 +276,9 @@ public final class WandGameTests {
         var reloaded = reload(test, stack);
         require(WandItem.remaining(reloaded) == 0 && !reloaded.isEmpty(), "depleted wand survived save and reload");
         require(WandSettings.read(reloaded).equals(options), "settings persistence");
-        for (int slot = 0; slot < 9; slot++) require(tools(test, reloaded).getItem(slot).is(Items.IRON_PICKAXE), "tool persistence " + slot);
+        for (int slot = 0; slot < stored.size(); slot++) {
+            require(tools(test, reloaded).getItem(slot).is(stored.get(slot)), "tool persistence " + slot);
+        }
         Experience.change(player, 10);
         Experience.repair(player);
         require(Experience.available(player) == 0 && WandItem.remaining(stack) == 100, "partial XP repair");
@@ -276,7 +297,7 @@ public final class WandGameTests {
         player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.TORCH));
         player.getInventory().setItem(35, new ItemStack(Items.TORCH));
         WandMenu menu = new WandMenu(1, player.getInventory(), 0, true);
-        require(menu.slots.size() == 18, "only nine tool and nine hotbar slots");
+        require(menu.slots.size() == 12, "three specialized slots and nine hotbar slots");
         require(menu.slots.stream().noneMatch(slot -> slot.container == player.getInventory()
             && slot.getContainerSlot() >= 9), "backpack slots are absent from the menu");
         click(test, player, BASE, Direction.UP);
@@ -350,6 +371,168 @@ public final class WandGameTests {
         });
     }
 
+    public static void automaticToolsInventoryAndManualSlots(GameTestHelper test) {
+        var player = player(test);
+        var inventory = player.getInventory();
+        var menu = new WandMenu(1, inventory, 0, true);
+        player.containerMenu = menu;
+        require(menu.clickMenuButton(player, Operation.DESTROY.ordinal()), "empty inventory can select destroy");
+        require(menu.tools().isEmpty(), "empty inventory leaves all tool slots empty");
+        menu.clickMenuButton(player, Operation.PLACE.ordinal());
+
+        var pick = new ItemStack(BuiltInRegistries.ITEM.getValue(FIXTURE_PICKAXE.identifier()));
+        pick.setDamageValue(13);
+        pick.enchant(test.getLevel().registryAccess().getOrThrow(Enchantments.SILK_TOUCH), 1);
+        var spare = new ItemStack(Items.NETHERITE_PICKAXE);
+        var shovel = new ItemStack(Items.IRON_SHOVEL);
+        var manual = new ItemStack(Items.GOLDEN_AXE);
+        inventory.setItem(15, pick.copy());
+        inventory.setItem(17, spare);
+        inventory.setItem(31, shovel);
+        inventory.setItem(1, manual.copy());
+        inventory.setItem(2, new ItemStack(Items.WOODEN_SHOVEL));
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.WOODEN_AXE));
+
+        require(menu.slots.get(0).mayPlace(pick) && !menu.slots.get(1).mayPlace(pick)
+            && !menu.slots.get(2).mayPlace(pick) && !menu.slots.get(0).mayPlace(shovel), "typed slots use item tags");
+        require(!menu.quickMoveStack(player, WandTools.COUNT + 1).isEmpty(), "inserted axe manually");
+        menu.clickMenuButton(player, Operation.DESTROY.ordinal());
+        require(ItemStack.matches(pick, menu.tools().getItem(0)) && inventory.getItem(15).isEmpty()
+            && inventory.getItem(17) == spare, "first main inventory pickaxe wins with components intact");
+        require(menu.tools().getItem(1).is(Items.IRON_SHOVEL) && inventory.getItem(31).isEmpty() && inventory.getItem(2).is(Items.WOODEN_SHOVEL),
+            "main inventory only, even when a shovel is in the hotbar");
+        require(ItemStack.matches(manual, menu.tools().getItem(2)) && player.getOffhandItem().is(Items.WOODEN_AXE),
+            "manual and offhand tools were preserved");
+
+        player.doCloseContainer();
+        var reopened = new WandMenu(2, inventory, 0, true);
+        player.containerMenu = reopened;
+        require(ItemStack.matches(pick, reopened.tools().getItem(0)), "closing did not return the automatic tool");
+        inventory.setItem(31, new ItemStack(Items.COBBLESTONE));
+        reopened.clickMenuButton(player, Operation.REPLACE.ordinal());
+        require(ItemStack.matches(pick, inventory.getItem(15)) && inventory.getItem(9).is(Items.IRON_SHOVEL)
+            && inventory.getItem(31).is(Items.COBBLESTONE), "original slot takes priority, then first free main slot");
+        require(ItemStack.matches(manual, reopened.tools().getItem(2)), "manual tool remains in replace mode");
+
+        reopened.clickMenuButton(player, Operation.DESTROY.ordinal());
+        for (int i = 9; i < 36; i++) inventory.setItem(i, new ItemStack(Items.COBBLESTONE, 64));
+        reopened.clickMenuButton(player, Operation.PLACE.ordinal());
+        require(ItemStack.matches(pick, reopened.tools().getItem(0)) && reopened.tools().getItem(1).is(Items.IRON_SHOVEL),
+            "full main inventory leaves automatically loaded tools stored");
+        reopened.clicked(0, 0, ClickType.PICKUP, player);
+        require(ItemStack.matches(pick, reopened.getCarried()) && reopened.tools().getItem(0).isEmpty(),
+            "automatic tool can be withdrawn manually with inventory full");
+        reopened.clicked(0, 0, ClickType.PICKUP, player);
+        inventory.setItem(15, ItemStack.EMPTY);
+        reopened.clickMenuButton(player, Operation.DESTROY.ordinal());
+        reopened.clickMenuButton(player, Operation.PLACE.ordinal());
+        require(inventory.getItem(15).is(Items.IRON_SHOVEL) && ItemStack.matches(pick, reopened.tools().getItem(0)),
+            "manually reinserted tool remains while an automatic tool returns");
+        test.succeed();
+    }
+
+    public static void legacyNineToolsSurviveFullInventory(GameTestHelper test) {
+        var player = player(test);
+        var inventory = player.getInventory();
+        var wand = player.getMainHandItem();
+        var legacy = new SimpleContainer(9);
+        var types = List.of(Items.IRON_AXE, Items.IRON_PICKAXE, Items.IRON_SHOVEL, Items.GOLDEN_PICKAXE,
+            Items.WOODEN_AXE, Items.DIAMOND_SHOVEL, Items.NETHERITE_AXE, Items.DIAMOND_PICKAXE, Items.GOLDEN_SHOVEL);
+        for (int i = 0; i < types.size(); i++) {
+            var stack = new ItemStack(types.get(i));
+            stack.setDamageValue(i + 1);
+            legacy.setItem(i, stack);
+        }
+        var output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, test.getLevel().registryAccess());
+        ContainerHelper.saveAllItems(output, legacy.getItems());
+        WandItem.updateData(wand, tag -> tag.put("Tools", output.buildResult()));
+        for (int i = 9; i < 36; i++) inventory.setItem(i, new ItemStack(Items.STONE, 64));
+
+        var menu = new WandMenu(1, inventory, 0, true);
+        player.containerMenu = menu;
+        require(menu.tools().getItem(0).is(Items.IRON_PICKAXE) && menu.tools().getItem(1).is(Items.IRON_SHOVEL)
+            && menu.tools().getItem(2).is(Items.IRON_AXE), "first legacy tool per category placed in specialized slot");
+        require(!WandItem.data(wand).contains("Tools") && WandTools.needsRecovery(wand), "migration saved overflow with full inventory");
+        player.doCloseContainer();
+
+        var saved = reload(test, wand);
+        inventory.setItem(0, saved);
+        for (int i = 20; i < 26; i++) inventory.setItem(i, ItemStack.EMPTY);
+        var recovered = new WandMenu(2, inventory, 0, true);
+        player.containerMenu = recovered;
+        require(!WandTools.needsRecovery(saved), "all six overflow tools recovered after saving and reopening");
+        for (int i = 3; i < types.size(); i++) {
+            var found = inventory.getItem(20 + i - 3);
+            require(ItemStack.matches(legacy.getItem(i), found), "recovered exact legacy item #" + i);
+        }
+        require(ItemStack.matches(legacy.getItem(1), recovered.tools().getItem(0)), "equipped legacy components preserved");
+        recovered.clickMenuButton(player, Operation.DESTROY.ordinal());
+        recovered.clickMenuButton(player, Operation.PLACE.ordinal());
+        require(ItemStack.matches(legacy.getItem(1), recovered.tools().getItem(0)), "migrated tool counts as manually stored");
+        test.succeed();
+    }
+
+    public static void mixedDestructionDefersToolReturn(GameTestHelper test) {
+        var player = player(test);
+        var inventory = player.getInventory();
+        inventory.setItem(0, wand("iron"));
+        settings(player, Operation.PLACE, ShapeMode.FILL);
+        inventory.setItem(14, new ItemStack(Items.DIAMOND_PICKAXE));
+        inventory.setItem(16, new ItemStack(Items.DIAMOND_SHOVEL));
+        inventory.setItem(20, new ItemStack(Items.DIAMOND_AXE));
+        var menu = new WandMenu(1, inventory, 0, true);
+        player.containerMenu = menu;
+        menu.clickMenuButton(player, Operation.DESTROY.ordinal());
+        player.doCloseContainer();
+
+        var start = test.absolutePos(BASE);
+        var end = start.offset(5, 8, 5);
+        var level = test.getLevel();
+        var loaded = loadTestChunks(level, start, end);
+        var blocks = List.of(Blocks.STONE, Blocks.DIRT, Blocks.OAK_PLANKS);
+        for (BlockPos pos : BlockPos.betweenClosed(start, end)) {
+            level.setBlock(pos, blocks.get((pos.getY() - start.getY()) % 3).defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+        select(player, start, end);
+        require(WandServer.busy(player), "324-block survival destruction queued");
+        var activeMenu = new WandMenu(2, inventory, 0, true);
+        player.containerMenu = activeMenu;
+        activeMenu.clickMenuButton(player, Operation.REPLACE.ordinal());
+        require(WandTools.returnPending(player.getMainHandItem()) && !activeMenu.tools().isEmpty(),
+            "leaving destroy queues tool return while tools are in use");
+        test.startSequence()
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "waiting for destruction: " + WandServer.progress(player)))
+            .thenExecute(() -> {
+                require(activeMenu.tools().isEmpty() && !WandTools.returnPending(player.getMainHandItem()),
+                    "completed destruction returned all borrowed tools to their origin slots");
+                require(WandItem.wear(player.getMainHandItem()) == 324
+                    && inventory.getItem(14).getDamageValue() == 108 && inventory.getItem(16).getDamageValue() == 108
+                    && inventory.getItem(20).getDamageValue() == 108, "pickaxe, shovel and axe each mined the right 108 blocks");
+                for (BlockPos pos : BlockPos.betweenClosed(start, end)) require(level.getBlockState(pos).isAir(), "removed every block");
+                unloadTestChunks(level, loaded);
+            }).thenSucceed();
+    }
+
+    public static void cancelledDestructionReturnsTools(GameTestHelper test) {
+        var player = player(test);
+        var inventory = player.getInventory();
+        inventory.setItem(12, new ItemStack(Items.IRON_PICKAXE));
+        settings(player, Operation.DESTROY, ShapeMode.AREA);
+        test.setBlock(BASE, Blocks.STONE);
+        click(test, player, BASE, Direction.UP);
+        var menu = new WandMenu(1, inventory, 0, true);
+        player.containerMenu = menu;
+        require(WandServer.busy(player) && inventory.getItem(12).isEmpty(), "destroy moved the reserve tool");
+        menu.clickMenuButton(player, Operation.PLACE.ordinal());
+        require(WandTools.returnPending(player.getMainHandItem()), "return waits for the active operation");
+        require(menu.clickMenuButton(player, WandMenu.CANCEL), "cancelled in the menu");
+        require(!WandServer.busy(player) && !WandTools.returnPending(player.getMainHandItem())
+            && menu.tools().isEmpty() && inventory.getItem(12).is(Items.IRON_PICKAXE)
+            && inventory.getItem(12).getDamageValue() == 0, "cancellation returned the tool intact");
+        test.assertBlockPresent(Blocks.STONE, BASE);
+        test.succeed();
+    }
+
     public static void destroyFallbackToolXpAndUndo(GameTestHelper test) {
         var player = player(test);
         settings(player, Operation.DESTROY, ShapeMode.AREA);
@@ -359,31 +542,37 @@ public final class WandGameTests {
         ItemStack worn = new ItemStack(Items.IRON_PICKAXE);
         worn.setDamageValue(worn.getMaxDamage() - 1);
         tools.setItem(0, worn);
-        tools.setItem(1, new ItemStack(Items.IRON_PICKAXE));
+        player.getInventory().setItem(17, new ItemStack(Items.IRON_PICKAXE));
+        var hit = new BlockHitResult(Vec3.atCenterOf(test.absolutePos(BASE)), Direction.UP, test.absolutePos(BASE), false);
+        var previewed = new HashSet<BlockPos>();
+        preview(player, WandSettings.read(player.getMainHandItem()), hit.getBlockPos(), hit,
+            change -> { if (change.scheduled()) previewed.add(change.pos()); });
+        require(previewed.contains(test.absolutePos(BASE.east())), "preview uses the next pickaxe after simulated break");
         click(test, player, BASE, Direction.UP);
         WandMenu activeMenu = new WandMenu(1, player.getInventory(), 0, true);
         player.containerMenu = activeMenu;
         require(!activeMenu.slots.get(0).mayPickup(player), "stored tools are locked while the job uses them");
-        test.runAtTickTime(10, () -> {
-            test.assertBlockPresent(Blocks.AIR, BASE);
-            test.assertBlockPresent(Blocks.AIR, BASE.east());
-            var stored = tools(test, player.getMainHandItem());
-            require(stored.getItem(0).isEmpty(), "worn pickaxe broke");
-            require(stored.getItem(1).getDamageValue() == 1, "continued with second pickaxe");
-            require(activeMenu.tools().getItem(0).isEmpty()
-                && activeMenu.tools().getItem(1).getDamageValue() == 1,
-                "an open menu sees the actual tools after the job uses them");
-            require(Materials.count(player, new ItemStack(Items.DIAMOND)) == 2, "collected two diamonds");
-            require(Experience.available(player) > 0, "collected ore XP");
-            WandServer.undo(player);
-        });
-        test.runAtTickTime(22, () -> {
-            test.assertBlockPresent(Blocks.DIAMOND_ORE, BASE);
-            test.assertBlockPresent(Blocks.DIAMOND_ORE, BASE.east());
-            require(Materials.count(player, new ItemStack(Items.DIAMOND)) == 0, "undo reclaimed the drops");
-            require(Experience.available(player) == 0, "undo reclaimed the XP");
-            test.succeed();
-        });
+        test.startSequence()
+            .thenWaitUntil(() -> require(!WandServer.busy(player), "waiting for ore destruction"))
+            .thenExecute(() -> {
+                test.assertBlockPresent(Blocks.AIR, BASE);
+                test.assertBlockPresent(Blocks.AIR, BASE.east());
+                var stored = tools(test, player.getMainHandItem());
+                require(stored.getItem(0).is(Items.IRON_PICKAXE) && stored.getItem(0).getDamageValue() == 1,
+                    "worn pickaxe broke and mining continued using the reserve");
+                require(player.getInventory().getItem(17).isEmpty(), "reserve was moved from the main inventory");
+                require(activeMenu.tools().getItem(0).getDamageValue() == 1 && activeMenu.tools().getItem(1).isEmpty(),
+                    "an open menu sees the actual tool after the job uses it");
+                require(Materials.count(player, new ItemStack(Items.DIAMOND)) == 2, "collected two diamonds");
+                require(Experience.available(player) > 0, "collected ore XP");
+                WandServer.undo(player);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "waiting for ore undo"))
+            .thenExecute(() -> {
+                test.assertBlockPresent(Blocks.DIAMOND_ORE, BASE);
+                test.assertBlockPresent(Blocks.DIAMOND_ORE, BASE.east());
+                require(Materials.count(player, new ItemStack(Items.DIAMOND)) == 0, "undo reclaimed the drops");
+                require(Experience.available(player) == 0, "undo reclaimed the XP");
+            }).thenSucceed();
     }
 
     public static void deniedPlacementRestoresOriginal(GameTestHelper test) {
@@ -558,7 +747,7 @@ public final class WandGameTests {
 
         WandMenu menu = new WandMenu(2, player.getInventory(), 0, true);
         player.containerMenu = menu;
-        require(menu.stillValid(player) && menu.slots.size() == 18, "valid menu with an active build");
+        require(menu.stillValid(player) && menu.slots.size() == 12, "valid menu with an active build");
         require(menu.progress().target() == 1_000_000, "menu target is not truncated to 16 bits");
         test.startSequence()
             .thenWaitUntil(() -> {
@@ -1423,7 +1612,7 @@ public final class WandGameTests {
             }
         }
         player.getInventory().setItem(1, new ItemStack(Items.IRON_PICKAXE));
-        require(!menu.quickMoveStack(player, 10).isEmpty() && menu.tools().getItem(0).is(Items.IRON_PICKAXE),
+        require(!menu.quickMoveStack(player, WandTools.COUNT + 1).isEmpty() && menu.tools().getItem(0).is(Items.IRON_PICKAXE),
             "tool slot changed through the menu");
         editWithPoint(player, menu, WandMenu.REPAIR, original);
         player.doCloseContainer();

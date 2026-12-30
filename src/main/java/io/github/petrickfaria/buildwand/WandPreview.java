@@ -113,7 +113,7 @@ final class WandPreview {
             pos.subtract(origin))) : 0;
         Key key = new Key(player.level(), origin, mode.geometric() ? null : pos, radiusLimit,
             mode == ShapeMode.AREA ? target.getDirection() : null, step, PlacementKey.of(material, target, orientation),
-            settings, limit, material, player.isCreative(), !place ? WandItem.data(wand).getCompound("Tools").orElse(null) : null,
+            settings, limit, material, player.isCreative(), !place ? WandTools.snapshot(wand) : null,
             destroy ? Materials.destructionFilter(player.getOffhandItem()) : null);
         if (scan == null || !scan.key.matches(key) || scan.inputsChanged()) {
             if (scan != null) scan.mesh.close();

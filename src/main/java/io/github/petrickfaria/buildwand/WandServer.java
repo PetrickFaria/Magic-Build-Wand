@@ -34,7 +34,6 @@ import net.neoforged.neoforge.event.level.ExplosionEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.bus.api.EventPriority;
 import net.minecraft.util.TriState;
-import net.minecraft.world.SimpleContainer;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -108,6 +107,11 @@ final class WandServer {
             say(player, "invalid_material");
             return;
         }
+        if (settings.operation() != Operation.PLACE) {
+            var tools = WandTools.forPlayer(player, wand);
+            tools.recover(player.getInventory());
+            if (settings.operation() == Operation.DESTROY) tools.takeTools(player.getInventory());
+        }
         WandItem.Anchor.clear(wand);
         BlockPos first = anchor == null ? hit.getBlockPos() : anchor.pos();
         enqueue(new Build(player, wand, tier.capacity, settings, material, first, hit));
@@ -176,6 +180,15 @@ final class WandServer {
 
     static boolean inUse(ServerPlayer player, ItemStack wand) {
         return ACTIVE.get(player.getUUID()) instanceof Build build && build.id.equals(WandItem.operationId(wand));
+    }
+
+    static void returnTools(ServerPlayer player, ItemStack wand, WandTools tools) {
+        if (inUse(player, wand) && ACTIVE.get(player.getUUID()) instanceof Build build
+            && !build.history.creative && build.settings.operation() != Operation.PLACE) {
+            WandTools.deferReturn(wand);
+        } else {
+            WandTools.settleReturn(player, wand, tools);
+        }
     }
 
     static void undo(ServerPlayer player) {
@@ -414,18 +427,19 @@ final class WandServer {
         }
 
         void releaseWand() {
-            WandItem.unbindOperation(findWand(), id);
+            ItemStack wand = findWand();
+            WandItem.unbindOperation(wand, id);
             WandItem.unbindOperation(originalWand, id);
+            if (!wand.isEmpty() && WandTools.returnPending(wand)) {
+                WandTools.settleReturn(player, wand, WandTools.forPlayer(player, wand));
+            }
         }
 
         @Override Stop step(long deadline, int maxBlocks, int maxProbes) {
             ItemStack wand = findWand();
             if (wand.isEmpty()) return Stop.WAND_UNAVAILABLE;
-            SimpleContainer tools = null;
-            if (!history.creative && settings.operation() != Operation.PLACE) {
-                tools = player.containerMenu instanceof WandMenu menu && menu.wand() == wand
-                    ? menu.tools() : WandItem.tools(wand, player.level().registryAccess());
-            }
+            WandTools tools = !history.creative && settings.operation() != Operation.PLACE
+                ? WandTools.forPlayer(player, wand) : null;
             ItemStack source = ItemStack.EMPTY;
             int successes = 0;
             for (int probes = 0; probes < maxProbes && successes < maxBlocks && System.nanoTime() < deadline; probes++) {
@@ -483,7 +497,7 @@ final class WandServer {
             return history.creative ? capacity : WandItem.remaining(wand);
         }
 
-        private boolean apply(ItemStack wand, BlockPos pos, BlockState before, ItemStack source, SimpleContainer tools) {
+        private boolean apply(ItemStack wand, BlockPos pos, BlockState before, ItemStack source, WandTools tools) {
             ServerLevel level = history.level;
             boolean place = settings.operation() != Operation.DESTROY;
             boolean destroy = settings.operation() != Operation.PLACE;
@@ -528,7 +542,7 @@ final class WandServer {
             return true;
         }
 
-        private int wearTool(SimpleContainer tools, int slot, ItemStack tool, BlockState before, BlockPos pos, int xp) {
+        private int wearTool(WandTools tools, int slot, ItemStack tool, BlockState before, BlockPos pos, int xp) {
             ItemStack used = tool.copy();
             used.mineBlock(history.level, before, pos, player);
             if (!used.isEmpty() && used.isDamaged() && xp > 0
@@ -541,6 +555,7 @@ final class WandServer {
                 }
             }
             tools.setItem(slot, used);
+            if (used.isEmpty() && settings.operation() == Operation.DESTROY) tools.fill(slot, player.getInventory());
             return xp;
         }
 

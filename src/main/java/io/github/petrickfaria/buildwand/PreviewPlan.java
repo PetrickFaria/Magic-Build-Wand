@@ -47,6 +47,8 @@ final class PreviewPlan {
     private final SimpleContainer tools;
     private final SimpleContainer originalTools;
     private final int[] toolBudget;
+    private final SimpleContainer reserve;
+    private final SimpleContainer reserveSnapshot;
     private final Long2ObjectOpenHashMap<Section> watched = new Long2ObjectOpenHashMap<>();
     private final List<Section> sections = new ArrayList<>();
     private final LongOpenHashSet missingChunks = new LongOpenHashSet();
@@ -77,15 +79,19 @@ final class PreviewPlan {
         filter = operation == Operation.DESTROY ? Materials.destructionFilter(player.getOffhandItem()) : null;
         positions = Selection.positions(level, settings, origin, hit, orientation.horizontal(), this::observe);
         if (creative || operation == Operation.PLACE) {
-            tools = originalTools = null;
+            tools = originalTools = reserve = reserveSnapshot = null;
             toolBudget = null;
         } else {
-            tools = WandItem.tools(wand.copy(), level.registryAccess());
-            originalTools = WandItem.tools(wand.copy(), level.registryAccess());
-            toolBudget = new int[tools.getContainerSize()];
+            var stored = new WandTools(wand.copy(), level.registryAccess());
+            tools = new SimpleContainer(WandTools.COUNT);
+            originalTools = new SimpleContainer(WandTools.COUNT);
+            reserve = operation == Operation.DESTROY ? WandTools.reserve(player.getInventory()) : null;
+            reserveSnapshot = reserve == null ? null : WandTools.reserve(player.getInventory());
+            toolBudget = new int[WandTools.COUNT];
             for (int i = 0; i < toolBudget.length; i++) {
-                ItemStack tool = tools.getItem(i);
-                toolBudget[i] = tool.isDamageableItem() ? tool.getMaxDamage() - tool.getDamageValue() : Integer.MAX_VALUE;
+                tools.setItem(i, stored.getItem(i));
+                refill(i);
+                originalTools.setItem(i, tools.getItem(i));
             }
         }
     }
@@ -150,7 +156,19 @@ final class PreviewPlan {
         var tool = tools.getItem(slot).get(DataComponents.TOOL);
         if (tool == null || toolBudget[slot] == Integer.MAX_VALUE) return;
         toolBudget[slot] -= tool.damagePerBlock();
-        if (toolBudget[slot] <= 0) tools.setItem(slot, ItemStack.EMPTY);
+        if (toolBudget[slot] <= 0) {
+            tools.setItem(slot, ItemStack.EMPTY);
+            refill(slot);
+        }
+    }
+
+    private void refill(int slot) {
+        if (reserve != null && tools.getItem(slot).isEmpty()) {
+            int source = WandTools.firstTool(reserve, slot);
+            if (source >= 0) tools.setItem(slot, reserve.removeItem(source, 1));
+        }
+        ItemStack tool = tools.getItem(slot);
+        toolBudget[slot] = tool.isDamageableItem() ? tool.getMaxDamage() - tool.getDamageValue() : Integer.MAX_VALUE;
     }
 
     private void observe(BlockPos pos, BlockState state) {
@@ -166,6 +184,7 @@ final class PreviewPlan {
     }
 
     boolean inputsChanged(int budget) {
+        if (reserveSnapshot != null && !WandTools.sameReserve(reserveSnapshot, player.getInventory())) return true;
         for (var chunks = missingChunks.iterator(); chunks.hasNext();) {
             long chunk = chunks.nextLong();
             if (level.getChunkSource().hasChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk))) return true;

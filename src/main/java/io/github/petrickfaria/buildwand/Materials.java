@@ -169,12 +169,14 @@ final class Materials {
     static int tool(SimpleContainer tools, BlockState state, Level level, BlockPos pos) {
         int selected = -1;
         float speed = -1;
+        boolean pickaxe = state.is(BlockTags.MINEABLE_WITH_PICKAXE);
+        boolean shovel = state.is(BlockTags.MINEABLE_WITH_SHOVEL);
+        boolean axe = state.is(BlockTags.MINEABLE_WITH_AXE);
         for (int slot = 0; slot < tools.getContainerSize(); slot++) {
             ItemStack candidate = tools.getItem(slot);
-            if (!WandItem.accepts(candidate) || (state.requiresCorrectToolForDrops() && !candidate.isCorrectToolForDrops(state))) continue;
-            if (state.is(BlockTags.MINEABLE_WITH_PICKAXE) && !candidate.is(ItemTags.PICKAXES)) continue;
-            if (state.is(BlockTags.MINEABLE_WITH_AXE) && !candidate.is(ItemTags.AXES)) continue;
-            if (state.is(BlockTags.MINEABLE_WITH_SHOVEL) && !candidate.is(ItemTags.SHOVELS)) continue;
+            if (!WandTools.accepts(candidate) || (state.requiresCorrectToolForDrops() && !candidate.isCorrectToolForDrops(state))) continue;
+            if ((pickaxe || shovel || axe) && !(pickaxe && candidate.is(ItemTags.PICKAXES)
+                || shovel && candidate.is(ItemTags.SHOVELS) || axe && candidate.is(ItemTags.AXES))) continue;
             float effectiveSpeed = candidate.getDestroySpeed(state);
             int efficiency = enchantment(level, Enchantments.EFFICIENCY, candidate);
             if (effectiveSpeed > 1 && efficiency > 0) effectiveSpeed += efficiency * efficiency + 1;

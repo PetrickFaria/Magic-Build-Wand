@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:tool_migration",
+  "structure": "buildwand:empty",
+  "function": "buildwand:mixed_destruction_defers_tool_return",
+  "max_ticks": 600
+}

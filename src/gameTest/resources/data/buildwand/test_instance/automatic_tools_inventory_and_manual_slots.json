@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:tool_migration",
+  "structure": "buildwand:empty",
+  "function": "buildwand:automatic_tools_inventory_and_manual_slots",
+  "max_ticks": 150
+}

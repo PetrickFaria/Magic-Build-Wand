@@ -10,16 +10,15 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.SimpleContainer;
 
 final class WandMenu extends AbstractContainerMenu {
     static final int HOLLOW = 13, SOLID = 14, LESS = 15, MORE = 16, REPAIR = 17, UNDO = 18, CANCEL = 19;
     static final int FULL = 20, UPPER = 21, LOWER = 22;
-    private static final int TOOL_COUNT = 9;
+    private static final int TOOL_COUNT = WandTools.COUNT;
     private static final int HOTBAR_START = TOOL_COUNT;
     private static final int BUSY = 1, UNDOING = 2, WAND_IN_USE = 4;
     private final int[] progressFields = new int[17];
-    private final SimpleContainer tools;
+    private final WandTools tools;
     private final Inventory inventory;
     private final int held;
     private final ItemStack original;
@@ -35,12 +34,21 @@ final class WandMenu extends AbstractContainerMenu {
         this.held = held;
         this.server = server;
         original = inventory.getItem(held);
-        tools = server ? WandItem.tools(original, inventory.player.level().registryAccess()) : new SimpleContainer(TOOL_COUNT);
+        tools = server ? new WandTools(original, inventory.player.level().registryAccess()) : new WandTools();
+        if (server && inventory.player instanceof ServerPlayer player && !wandInUse()) {
+            if (WandTools.returnPending(original)) WandTools.settleReturn(player, original, tools);
+            tools.recover(inventory);
+        }
         for (int i = 0; i < TOOL_COUNT; i++) {
-            addSlot(new Slot(tools, i, WandLayout.slotLeft(i) + 3, WandLayout.TOOL_Y + 3) {
+            int category = i;
+            addSlot(new Slot(tools, i, WandLayout.toolLeft(i) + 3, WandLayout.TOOL_Y + 3) {
+                @Override public void setByPlayer(ItemStack stack, ItemStack old) {
+                    tools.manual(category, stack, old);
+                    super.setByPlayer(stack, old);
+                }
                 @Override public int getMaxStackSize() { return 1; }
                 @Override public boolean mayPlace(ItemStack stack) {
-                    return !wandInUse() && WandItem.accepts(stack) && super.mayPlace(stack);
+                    return !wandInUse() && tools.canPlaceItem(category, stack) && super.mayPlace(stack);
                 }
                 @Override public boolean mayPickup(Player player) { return !wandInUse() && super.mayPickup(player); }
             });
@@ -81,7 +89,7 @@ final class WandMenu extends AbstractContainerMenu {
         }
     }
 
-    SimpleContainer tools() { return tools; }
+    WandTools tools() { return tools; }
 
     WandServer.Progress progress() {
         if (inventory.player instanceof ServerPlayer player) return WandServer.progress(player);
@@ -176,6 +184,12 @@ final class WandMenu extends AbstractContainerMenu {
         var updated = new WandSettings(operation, mode, planes, hollow, length, extension);
         if (updated.equals(old)) return;
         updated.write(wand());
+        if (old.operation() != operation) {
+            if (operation == Operation.DESTROY) {
+                WandTools.clearPendingReturn(wand());
+                tools.takeTools(inventory);
+            } else if (old.operation() == Operation.DESTROY) WandServer.returnTools(player, wand(), tools);
+        }
         // The player can close the screen before a menu-specific slot update arrives.
         player.connection.send(new ClientboundSetPlayerInventoryPacket(held, wand().copy()));
     }

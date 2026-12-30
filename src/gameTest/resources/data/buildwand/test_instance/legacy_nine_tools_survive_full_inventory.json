@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:tool_migration",
+  "structure": "buildwand:empty",
+  "function": "buildwand:legacy_nine_tools_survive_full_inventory",
+  "max_ticks": 150
+}
