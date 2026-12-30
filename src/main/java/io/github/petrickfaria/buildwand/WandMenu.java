@@ -41,11 +41,12 @@ final class WandMenu extends AbstractContainerMenu {
         }
         for (int i = 0; i < TOOL_COUNT; i++) {
             int category = i;
-            addSlot(new Slot(tools, i, WandLayout.toolLeft(i) + 3, WandLayout.TOOL_Y + 3) {
+            addSlot(new Slot(tools, i, WandLayout.toolLeft(i) + WandLayout.SLOT_INSET, WandLayout.TOOL_Y + WandLayout.SLOT_INSET) {
                 @Override public void setByPlayer(ItemStack stack, ItemStack old) {
                     tools.manual(category, stack, old);
                     super.setByPlayer(stack, old);
                 }
+                @Override public boolean isHighlightable() { return false; }
                 @Override public int getMaxStackSize() { return 1; }
                 @Override public boolean mayPlace(ItemStack stack) {
                     return !wandInUse() && tools.canPlaceItem(category, stack) && super.mayPlace(stack);
@@ -55,7 +56,8 @@ final class WandMenu extends AbstractContainerMenu {
         }
         for (int i = 0; i < Inventory.getSelectionSize(); i++) {
             int index = i;
-            addSlot(new Slot(inventory, i, WandLayout.slotLeft(i) + 3, WandLayout.HOTBAR_Y + 3) {
+            addSlot(new Slot(inventory, i, WandLayout.slotLeft(i) + WandLayout.SLOT_INSET, WandLayout.HOTBAR_Y + WandLayout.SLOT_INSET) {
+                @Override public boolean isHighlightable() { return false; }
                 @Override public boolean mayPlace(ItemStack stack) { return index != held; }
                 @Override public boolean mayPickup(Player player) { return index != held; }
             });

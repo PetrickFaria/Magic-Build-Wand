@@ -6,9 +6,11 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.inventory.Slot;
 
 import java.text.NumberFormat;
 import java.util.Locale;
@@ -19,11 +21,13 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     private static final int PANEL = 0xFFC4C4C4, BORDER = 0xFF5E5E5E, DIVIDER = 0xFF999999;
     private static final int BUTTON = 0xFFA6A6A6, SELECTED = 0xFFABC69B, TEXT = 0xFF252525;
     private static final int BAR = 0xFF69A950;
-    private static final int TITLE_Y = 50;
-    private static final int PLAN_DIVIDER = 73, GEOMETRY_DIVIDER = 111;
-    private static final int GEOMETRY_TITLE = 76, EXTENSION_TITLE = 114;
-    private static final int GEOMETRY_ROW = 86, EXTENSION_ROW = 125, OPTION_STEP = 12, OPTION_HEIGHT = 11;
-    private static final int DIRECTION_TITLE = 94, DIRECTION_ROW = 107;
+    private static final int TITLE_Y = 44;
+    private static final int PLAN_DIVIDER = 70, GEOMETRY_DIVIDER = 112;
+    private static final int GEOMETRY_TITLE = 73, EXTENSION_TITLE = 115;
+    private static final int GEOMETRY_ROW = 83, EXTENSION_ROW = 125, OPTION_STEP = 14, OPTION_HEIGHT = 13;
+    private static final int DIRECTION_TITLE = 92, DIRECTION_ROW = 104;
+    private static final int LABEL_INSET = 2;
+    private static final int DIRECTION_FORMAT_ROW = FORMAT_ORDER.indexOf(ShapeMode.DIRECTION);
     private static final Identifier[] TOOL_HINTS = {
         Identifier.withDefaultNamespace("textures/item/stone_pickaxe.png"),
         Identifier.withDefaultNamespace("textures/item/stone_shovel.png"),
@@ -43,11 +47,11 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         String language = minecraft.getLanguageManager().getSelected();
         numbers = NumberFormat.getIntegerInstance(Locale.forLanguageTag(language.replace('_', '-')));
         for (Operation op : Operation.values()) {
-            add(op.ordinal(), LEFT, row(op.ordinal()), COLUMN_WIDTH, label(op));
+            addChoice(op.ordinal(), LEFT, op.ordinal(), label(op));
         }
         for (int i = 0; i < FORMAT_ORDER.size(); i++) {
             ShapeMode mode = FORMAT_ORDER.get(i);
-            add(3 + mode.ordinal(), CENTER, row(i), COLUMN_WIDTH, label(mode));
+            addChoice(3 + mode.ordinal(), CENTER, i, label(mode));
         }
         plane(10, 0, "XZ");
         plane(11, 22, "XY");
@@ -60,19 +64,28 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         }
         add(WandMenu.LESS, RIGHT, DIRECTION_ROW, 16, Component.literal("-"));
         add(WandMenu.MORE, RIGHT + COLUMN_WIDTH - 16, DIRECTION_ROW, 16, Component.literal("+"));
-        add(WandMenu.REPAIR, LEFT, 186, 132, BuildWand.tr("repair", 0));
-        add(WandMenu.UNDO, 139, 186, 69, BuildWand.tr("undo"));
-        add(WandMenu.CANCEL, LEFT, row(6), COLUMN_WIDTH, BuildWand.tr("cancel_short"));
+        add(WandMenu.REPAIR, LEFT, 193, 132, BuildWand.tr("repair", 0));
+        add(WandMenu.UNDO, 139, 193, 69, BuildWand.tr("undo"));
+        add(WandMenu.CANCEL, LEFT, 144, COLUMN_WIDTH, BuildWand.tr("cancel_short"));
     }
 
-    private int row(int index) { return TOP_ROW + ROW_STEP * index; }
+    private void addChoice(int id, int x, int row, Component label) {
+        // Leave room for the tallest accented label without making every row taller.
+        int height = BUTTON_HEIGHT + (row == DIRECTION_FORMAT_ROW ? 1 : 0);
+        int y = TOP_ROW + ROW_STEP * row + (row > DIRECTION_FORMAT_ROW ? 1 : 0);
+        add(id, x, y, COLUMN_WIDTH, height, label);
+    }
 
     private Component label(Enum<?> value) {
         return BuildWand.tr(value.name().toLowerCase(Locale.ROOT));
     }
 
     private void add(int id, int x, int y, int width, Component label) {
-        buttons[id] = addRenderableWidget(new OptionButton(id, leftPos + x, topPos + y, width, BUTTON_HEIGHT, label));
+        add(id, x, y, width, BUTTON_HEIGHT, label);
+    }
+
+    private void add(int id, int x, int y, int width, int height, Component label) {
+        buttons[id] = addRenderableWidget(new OptionButton(id, leftPos + x, topPos + y, width, height, label));
     }
 
     private void plane(int id, int offset, String label) {
@@ -155,18 +168,11 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
 
     @Override protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
         box(graphics, leftPos, topPos, WIDTH, HEIGHT, PANEL);
-        for (int i = 0; i < WandTools.COUNT; i++) {
-            int x = toolLeft(i);
-            slot(graphics, x, TOOL_Y);
-            if (menu.tools().getItem(i).isEmpty()) {
-                graphics.blit(RenderPipelines.GUI_TEXTURED, TOOL_HINTS[i], leftPos + x + 4, topPos + TOOL_Y + 4,
-                    0, 0, 14, 14, 16, 16, 16, 16, 0xB0808080);
-            }
-        }
-        for (int i = 0; i < 9; i++) slot(graphics, slotLeft(i), HOTBAR_Y);
-        divider(graphics, LEFT, WIDTH - LEFT, 46);
-        divider(graphics, LEFT, WIDTH - LEFT, 162);
-        divider(graphics, LEFT, WIDTH - LEFT, 200);
+        for (int i = 0; i < WandTools.COUNT; i++) slot(graphics, toolLeft(i), TOOL_Y);
+        for (int i = 0; i < Inventory.getSelectionSize(); i++) slot(graphics, slotLeft(i), HOTBAR_Y);
+        divider(graphics, LEFT, WIDTH - LEFT, 40);
+        divider(graphics, LEFT, WIDTH - LEFT, 168);
+        divider(graphics, LEFT, WIDTH - LEFT, 209);
         ItemStack stack = menu.wand();
         var settings = WandSettings.read(stack);
         if (settings.mode().geometric()) {
@@ -174,7 +180,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             divider(graphics, RIGHT, RIGHT + COLUMN_WIDTH, GEOMETRY_DIVIDER + geometryOffset(settings));
         }
         if (!(stack.getItem() instanceof WandItem tier)) return;
-        int x = leftPos + LEFT, y = topPos + 181;
+        int x = leftPos + LEFT, y = topPos + 188;
         int width = WIDTH - 2 * LEFT;
         box(graphics, x, y, width, 4, 0xFF424242);
         int colored = (int) ((long) (width - 2) * WandItem.remaining(stack) / tier.durability);
@@ -183,7 +189,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
 
     @Override protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
         drawCentered(graphics, Component.literal(BuildWand.NAME + " · ").append(title), WIDTH / 2, 2, WIDTH - 12);
-        drawCentered(graphics, BuildWand.tr("tools_label"), WIDTH / 2, 12, WIDTH - 12);
+        drawCentered(graphics, BuildWand.tr("tools_label"), WIDTH / 2, 11, WIDTH - 12);
         drawCentered(graphics, BuildWand.tr("operation_label"), LEFT + COLUMN_WIDTH / 2, TITLE_Y, COLUMN_WIDTH);
         drawCentered(graphics, BuildWand.tr("format_label"), CENTER + COLUMN_WIDTH / 2, TITLE_Y, COLUMN_WIDTH);
         WandSettings settings = WandSettings.read(menu.wand());
@@ -196,7 +202,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             drawCentered(graphics, BuildWand.tr("geometry_label"), rightCenter, GEOMETRY_TITLE + offset, COLUMN_WIDTH);
             drawCentered(graphics, BuildWand.tr("extent_label"), rightCenter, EXTENSION_TITLE + offset, COLUMN_WIDTH);
         }
-        drawCentered(graphics, BuildWand.tr("hotbar_label"), WIDTH / 2, 204, WIDTH - 12);
+        drawCentered(graphics, BuildWand.tr("hotbar_label"), WIDTH / 2, 211, WIDTH - 12);
 
         ItemStack stack = menu.wand();
         if (!(stack.getItem() instanceof WandItem tier)) return;
@@ -204,21 +210,21 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         Component durability = BuildWand.tr("menu_durability", numbers.format(WandItem.remaining(stack)),
             numbers.format(tier.durability));
         if (font.width(capacity) + font.width(durability) + 6 <= WIDTH - 2 * LEFT) {
-            graphics.drawString(font, capacity, LEFT, 168, TEXT, false);
-            drawRight(graphics, durability, 168);
+            graphics.drawString(font, capacity, LEFT, 174, TEXT, false);
+            drawRight(graphics, durability, 174);
         } else {
             Component amount = Component.literal(numbers.format(WandItem.remaining(stack))
                 + "/" + numbers.format(tier.durability));
-            int capacityY = font.width(capacity) + font.width(amount) + 2 <= WIDTH - 2 * LEFT ? 168 : 164;
+            int capacityY = font.width(capacity) + font.width(amount) + 2 <= WIDTH - 2 * LEFT ? 174 : 170;
             graphics.drawString(font, capacity, LEFT, capacityY, TEXT, false);
-            drawRight(graphics, BuildWand.tr("durability_label"), 164);
-            drawRight(graphics, amount, 173);
+            drawRight(graphics, BuildWand.tr("durability_label"), 170);
+            drawRight(graphics, amount, 179);
         }
 
         if (settings.mode() == ShapeMode.DIRECTION) {
             drawCentered(graphics, BuildWand.tr("direction_count"), RIGHT + COLUMN_WIDTH / 2, DIRECTION_TITLE, COLUMN_WIDTH);
             drawCentered(graphics, Component.literal(Integer.toString(settings.length())),
-                RIGHT + COLUMN_WIDTH / 2, DIRECTION_ROW + 2, COLUMN_WIDTH - 34);
+                RIGHT + COLUMN_WIDTH / 2, DIRECTION_ROW + 3, COLUMN_WIDTH - 34);
         }
         if (menu.busy()) drawProgress(graphics);
     }
@@ -243,9 +249,23 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     private void slot(GuiGraphics graphics, int x, int y) {
         x += leftPos;
         y += topPos;
-        box(graphics, x, y, SLOT_SIZE, SLOT_SIZE, 0xFF8B8B8B);
-        graphics.fill(x + 1, y + SLOT_SIZE - 2, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, 0xFFA2A2A2);
-        graphics.fill(x + SLOT_SIZE - 2, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 2, 0xFFA2A2A2);
+        graphics.fill(x, y, x + SLOT_SIZE, y + SLOT_SIZE, 0xFFFFFFFF);
+        graphics.fill(x, y, x + SLOT_SIZE, y + SLOT_INSET, BORDER);
+        graphics.fill(x, y, x + SLOT_INSET, y + SLOT_SIZE, BORDER);
+        graphics.fill(x + SLOT_INSET, y + SLOT_INSET, x + SLOT_INSET + ITEM_SIZE, y + SLOT_INSET + ITEM_SIZE, 0xFF8B8B8B);
+    }
+
+    @Override protected void renderSlot(GuiGraphics graphics, Slot slot, int mouseX, int mouseY) {
+        if (slot.index < TOOL_HINTS.length && slot.getItem().isEmpty()) {
+            graphics.blit(RenderPipelines.GUI_TEXTURED, TOOL_HINTS[slot.index], slot.x, slot.y,
+                0, 0, ITEM_SIZE, ITEM_SIZE, ITEM_SIZE, ITEM_SIZE, 0xB0808080);
+        }
+        if (slot == hoveredSlot) {
+            // The container uses a one-pixel margin around the item for both hover and clicks.
+            int x = slot.x - SLOT_INSET, y = slot.y - SLOT_INSET;
+            graphics.fill(x, y, x + SLOT_SIZE, y + SLOT_SIZE, 0x50FFFFFF);
+        }
+        super.renderSlot(graphics, slot, mouseX, mouseY);
     }
 
     private void divider(GuiGraphics graphics, int start, int end, int y) {
@@ -260,6 +280,9 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     private final class OptionButton extends Button {
         private final boolean plane;
         private boolean selected;
+        private Component measuredLabel;
+        private ScreenRectangle textBounds;
+        private int textWidth;
 
         OptionButton(int id, int x, int y, int width, int height, Component label) {
             super(x, y, width, height, label, button -> {
@@ -279,18 +302,41 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             boolean hover = active && (isHovered() || isFocused());
             int fillColor = selected ? (hover ? 0xFFBAD3AB : SELECTED) : (hover ? 0xFFB6B6B6 : BUTTON);
             box(graphics, x, y, width, height, fillColor);
-            int extra = plane ? 6 : 0;
-            int textWidth = font.width(getMessage());
-            int start = x + (width - textWidth - extra) / 2;
-            if (plane) {
-                int squareY = y + (height - 5) / 2;
-                box(graphics, start, squareY, 5, 5, selected ? 0xFF2885C7 : BUTTON);
-                if (selected) {
-                    graphics.fill(start + 1, squareY + 3, start + 3, squareY + 4, 0xFFFFFFFF);
-                    graphics.fill(start + 3, squareY + 2, start + 4, squareY + 3, 0xFFFFFFFF);
-                }
+            Component label = getMessage();
+            if (!label.equals(measuredLabel)) {
+                measuredLabel = label;
+                var text = label.getVisualOrderText();
+                textBounds = font.prepareText(text, 0, 0, TEXT, false, false, 0).bounds();
+                textWidth = font.width(text);
             }
-            graphics.drawString(font, getMessage(), start + extra, y + (height - 8) / 2, active || selected ? TEXT : 0xFF555555, false);
+            if (textBounds == null) return;
+
+            int iconSize = 4;
+            int iconSpace = plane ? iconSize + 1 : 0;
+            int availableWidth = width - 2 * LABEL_INSET - iconSpace;
+            int availableHeight = height - 2 * LABEL_INSET;
+            float scale = Math.min(1F, Math.min((float) availableWidth / textWidth,
+                (float) availableHeight / textBounds.height()));
+            int groupWidth = iconSpace + Math.round(textWidth * scale);
+            int start = x + (width - groupWidth + 1) / 2;
+            if (plane) {
+                int squareY = y + (height - iconSize) / 2;
+                box(graphics, start, squareY, iconSize, iconSize, selected ? 0xFF2885C7 : BUTTON);
+                if (selected) graphics.fill(start + 1, squareY + 1, start + 3, squareY + 3, 0xFFFFFFFF);
+            }
+
+            int textY = y + Math.round((height - textBounds.height() * scale) / 2F - textBounds.top() * scale);
+            int textX = start + iconSpace;
+            int textColor = active || selected ? TEXT : 0xFF555555;
+            if (scale == 1F) {
+                graphics.drawString(font, label, textX, textY, textColor, false);
+            } else {
+                graphics.pose().pushMatrix();
+                graphics.pose().translate(textX, textY);
+                graphics.pose().scale(scale, scale);
+                graphics.drawString(font, label, 0, 0, textColor, false);
+                graphics.pose().popMatrix();
+            }
         }
     }
 
