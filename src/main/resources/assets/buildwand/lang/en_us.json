@@ -103,7 +103,6 @@
   "buildwand.palette_finish": "Done",
   "buildwand.palette_invalid_total": "Total %s%% · Must equal 100%%",
   "buildwand.preview_partial": "Only part of this selection can be built",
-  "buildwand.preview_no_palette_material": "None of the palette materials are available",
   "buildwand.preview_no_material": "No materials available for this selection",
   "buildwand.preview_no_tool": "No suitable tool for the selected blocks",
   "buildwand.preview_no_space": "No empty spaces in this selection",

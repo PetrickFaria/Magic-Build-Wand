@@ -103,7 +103,6 @@
   "buildwand.palette_finish": "Concluir",
   "buildwand.palette_invalid_total": "Total %s%% · A soma deve ser 100%%",
   "buildwand.preview_partial": "Apenas parte da seleção pode ser executada",
-  "buildwand.preview_no_palette_material": "Nenhum material da paleta está disponível",
   "buildwand.preview_no_material": "Sem materiais disponíveis para esta seleção",
   "buildwand.preview_no_tool": "Nenhuma ferramenta adequada aos blocos selecionados",
   "buildwand.preview_no_space": "Não há espaços vazios nesta seleção",

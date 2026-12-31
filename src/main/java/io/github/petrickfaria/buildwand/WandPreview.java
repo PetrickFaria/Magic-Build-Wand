@@ -124,8 +124,9 @@ final class WandPreview {
         MaterialPalette palette = destroy ? MaterialPalette.EMPTY : cachedPalette;
         ItemStack material = destroy || palette.enabled() ? ItemStack.EMPTY
             : Materials.choose(player, player.level().getBlockState(target.getBlockPos()), settings.operation());
-        String problem = !player.isCreative() && WandItem.remaining(wand) == 0 ? "depleted"
-            : Materials.selectionProblem(player, settings.operation(), material, palette);
+        String problem = null;
+        if (!destroy && !palette.enabled() && !Materials.validForLevel(material, player.level())) problem = "invalid_material";
+        if (!player.isCreative() && WandItem.remaining(wand) == 0) problem = "depleted";
         if (problem != null) {
             hint = BuildWand.tr(problem);
             refused = true;

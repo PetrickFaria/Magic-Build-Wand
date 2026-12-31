@@ -111,9 +111,8 @@ final class WandServer {
         MaterialPalette palette = MaterialPalette.active(player, wand, settings.operation());
         ItemStack material = settings.operation() == Operation.DESTROY || palette.enabled() ? ItemStack.EMPTY
             : Materials.choose(player, level.getBlockState(hit.getBlockPos()), settings.operation());
-        String problem = Materials.selectionProblem(player, settings.operation(), material, palette);
-        if (problem != null) {
-            say(player, problem);
+        if (settings.operation() != Operation.DESTROY && !palette.enabled() && !Materials.validForLevel(material, level)) {
+            say(player, "invalid_material");
             return;
         }
         if (settings.operation() != Operation.PLACE) {
