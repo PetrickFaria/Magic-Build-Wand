@@ -33,8 +33,10 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         Identifier.withDefaultNamespace("textures/item/stone_shovel.png"),
         Identifier.withDefaultNamespace("textures/item/stone_axe.png")
     };
-    private static final int MORE_OPTIONS = 29, PALETTE = 30, BACK = 31;
-    private final OptionButton[] buttons = new OptionButton[BACK + 1];
+    private static final int FORMAT_WIDTH = RIGHT - CENTER - 3;
+    private static final int FORMAT_Y = 54, FORMAT_HEIGHT = 14, FORMAT_STEP = FORMAT_HEIGHT + 1;
+    private static final int MORE_OPTIONS = 29, PALETTE = 30;
+    private final OptionButton[] buttons = new OptionButton[PALETTE + 1];
     private final Inventory inventory;
     private boolean moreOptions;
     private NumberFormat numbers;
@@ -55,19 +57,15 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         }
         for (int i = 0; i < FORMAT_ORDER.size(); i++) {
             ShapeMode mode = FORMAT_ORDER.get(i);
-            int y = 53 + i * 14 + (i > DIRECTION_FORMAT_ROW ? 3 : 0);
-            add(3 + mode.ordinal(), CENTER, y, COLUMN_WIDTH, i == DIRECTION_FORMAT_ROW ? 16 : 13, label(mode));
+            addFormat(3 + mode.ordinal(), i, label(mode));
         }
-        add(MORE_OPTIONS, CENTER, 154, COLUMN_WIDTH, 13, BuildWand.tr("more_options"));
+        addFormat(MORE_OPTIONS, FORMAT_ORDER.size(), BuildWand.tr("more_options"));
         for (int i = 0; i < 3; i++) {
             var mode = ShapeMode.values()[ShapeMode.PYRAMID.ordinal() + i];
-            add(WandMenu.FIRST_NEW_FORMAT + i, CENTER, 53 + 15 * i, COLUMN_WIDTH, 14, label(mode));
+            addFormat(WandMenu.FIRST_NEW_FORMAT + i, i, label(mode));
         }
-        add(PALETTE, CENTER, 98, COLUMN_WIDTH, 21, BuildWand.tr("palette_first"));
+        add(PALETTE, CENTER, 99, FORMAT_WIDTH, 22, BuildWand.tr("palette_first"));
         buttons[PALETTE].secondLine = BuildWand.tr("palette_second");
-        add(WandMenu.PREVIEW_INFO, CENTER, 120, COLUMN_WIDTH, 22, BuildWand.tr("preview_info_first"));
-        buttons[WandMenu.PREVIEW_INFO].secondLine = BuildWand.tr("preview_info_second");
-        add(BACK, CENTER, 143, COLUMN_WIDTH, 15, BuildWand.tr("back"));
         geometry(WandMenu.TIPS, 139, BuildWand.tr("tips", 5));
         geometry(WandMenu.CYCLE_EXTENT, 125, BuildWand.tr("extent_full"));
         plane(10, 0, "XZ");
@@ -81,9 +79,14 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         }
         add(WandMenu.LESS, RIGHT, DIRECTION_ROW, 16, Component.literal("-"));
         add(WandMenu.MORE, RIGHT + COLUMN_WIDTH - 16, DIRECTION_ROW, 16, Component.literal("+"));
-        add(WandMenu.REPAIR, LEFT, 193, 132, BuildWand.tr("repair", 0));
-        add(WandMenu.UNDO, 139, 193, 69, BuildWand.tr("undo"));
+        add(WandMenu.REPAIR, LEFT, 196, 142, 13, BuildWand.tr("repair", 0));
+        add(WandMenu.UNDO, WIDTH - LEFT - 69, 196, 69, 13, BuildWand.tr("undo"));
         add(WandMenu.CANCEL, LEFT, 144, COLUMN_WIDTH, BuildWand.tr("cancel_short"));
+    }
+
+    private void addFormat(int id, int row, Component label) {
+        add(id, CENTER, FORMAT_Y + row * FORMAT_STEP, FORMAT_WIDTH, FORMAT_HEIGHT, label);
+        buttons[id].fixedScale = true;
     }
 
     private void addChoice(int id, int x, int row, Component label) {
@@ -132,9 +135,8 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             buttons[WandMenu.FIRST_NEW_FORMAT + i].selected = settings.mode() == mode;
             buttons[WandMenu.FIRST_NEW_FORMAT + i].visible = moreOptions;
         }
-        buttons[MORE_OPTIONS].visible = !moreOptions;
-        buttons[PALETTE].visible = buttons[WandMenu.PREVIEW_INFO].visible = buttons[BACK].visible = moreOptions;
-        buttons[WandMenu.PREVIEW_INFO].selected = WandItem.previewInfo(stack);
+        buttons[MORE_OPTIONS].setMessage(BuildWand.tr(moreOptions ? "back" : "more_options"));
+        buttons[PALETTE].visible = moreOptions;
         buttons[PALETTE].selected = stack.getOrDefault(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
             net.minecraft.world.item.component.CustomData.EMPTY).copyTag().getCompoundOrEmpty("MaterialPalette").getBooleanOr("Enabled", false);
         buttons[WandMenu.TIPS].visible = settings.mode().star();
@@ -207,8 +209,8 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         for (int i = 0; i < WandTools.COUNT; i++) slot(graphics, toolLeft(i), TOOL_Y);
         for (int i = 0; i < Inventory.getSelectionSize(); i++) slot(graphics, slotLeft(i), HOTBAR_Y);
         divider(graphics, LEFT, WIDTH - LEFT, 40);
-        divider(graphics, LEFT, WIDTH - LEFT, 168);
-        divider(graphics, LEFT, WIDTH - LEFT, 209);
+        divider(graphics, LEFT, WIDTH - LEFT, 174);
+        divider(graphics, LEFT, WIDTH - LEFT, 210);
         ItemStack stack = menu.wand();
         var settings = WandSettings.read(stack);
         if (settings.mode().geometric()) {
@@ -216,18 +218,18 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             divider(graphics, RIGHT, RIGHT + COLUMN_WIDTH, GEOMETRY_DIVIDER + geometryOffset(settings));
         }
         if (!(stack.getItem() instanceof WandItem tier)) return;
-        int x = leftPos + LEFT, y = topPos + 188;
+        int x = leftPos + LEFT, y = topPos + 192;
         int width = WIDTH - 2 * LEFT;
-        box(graphics, x, y, width, 4, 0xFF424242);
+        box(graphics, x, y, width, 3, 0xFF424242);
         int colored = (int) ((long) (width - 2) * WandItem.remaining(stack) / tier.durability);
-        if (colored > 0) graphics.fill(x + 1, y + 1, x + 1 + colored, y + 3, BAR);
+        if (colored > 0) graphics.fill(x + 1, y + 1, x + 1 + colored, y + 2, BAR);
     }
 
     @Override protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
         drawCentered(graphics, Component.literal(BuildWand.NAME + " · ").append(title), WIDTH / 2, 2, WIDTH - 12);
         drawCentered(graphics, BuildWand.tr("tools_label"), WIDTH / 2, 11, WIDTH - 12);
         drawCentered(graphics, BuildWand.tr("operation_label"), LEFT + COLUMN_WIDTH / 2, TITLE_Y, COLUMN_WIDTH);
-        drawCentered(graphics, BuildWand.tr("format_label"), CENTER + COLUMN_WIDTH / 2, TITLE_Y, COLUMN_WIDTH);
+        drawCentered(graphics, BuildWand.tr("format_label"), CENTER + FORMAT_WIDTH / 2, TITLE_Y, FORMAT_WIDTH);
         WandSettings settings = WandSettings.read(menu.wand());
         int rightCenter = RIGHT + COLUMN_WIDTH / 2;
         if (settings.mode().oriented()) {
@@ -240,7 +242,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
                 drawCentered(graphics, BuildWand.tr("extent_label"), rightCenter, EXTENSION_TITLE + offset, COLUMN_WIDTH);
             }
         }
-        drawCentered(graphics, BuildWand.tr("hotbar_label"), WIDTH / 2, 211, WIDTH - 12);
+        drawCentered(graphics, BuildWand.tr("hotbar_label"), WIDTH / 2, 212, WIDTH - 12);
 
         ItemStack stack = menu.wand();
         if (!(stack.getItem() instanceof WandItem tier)) return;
@@ -248,15 +250,15 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
         Component durability = BuildWand.tr("menu_durability", numbers.format(WandItem.remaining(stack)),
             numbers.format(tier.durability));
         if (font.width(capacity) + font.width(durability) + 6 <= WIDTH - 2 * LEFT) {
-            graphics.drawString(font, capacity, LEFT, 174, TEXT, false);
-            drawRight(graphics, durability, 174);
+            graphics.drawString(font, capacity, LEFT, 179, TEXT, false);
+            drawRight(graphics, durability, 179);
         } else {
             Component amount = Component.literal(numbers.format(WandItem.remaining(stack))
                 + "/" + numbers.format(tier.durability));
-            int capacityY = font.width(capacity) + font.width(amount) + 2 <= WIDTH - 2 * LEFT ? 174 : 170;
+            int capacityY = font.width(capacity) + font.width(amount) + 2 <= WIDTH - 2 * LEFT ? 179 : 175;
             graphics.drawString(font, capacity, LEFT, capacityY, TEXT, false);
-            drawRight(graphics, BuildWand.tr("durability_label"), 170);
-            drawRight(graphics, amount, 179);
+            drawRight(graphics, BuildWand.tr("durability_label"), 175);
+            drawRight(graphics, amount, 183);
         }
 
         if (settings.mode() == ShapeMode.DIRECTION) {
@@ -318,6 +320,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     private final class OptionButton extends Button {
         private final boolean plane;
         private boolean selected;
+        private boolean fixedScale;
         private Component measuredLabel;
         private Component secondLine;
         private ScreenRectangle textBounds;
@@ -325,7 +328,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
 
         OptionButton(int id, int x, int y, int width, int height, Component label) {
             super(x, y, width, height, label, button -> {
-                if (id == MORE_OPTIONS || id == BACK) moreOptions = id == MORE_OPTIONS;
+                if (id == MORE_OPTIONS) moreOptions = !moreOptions;
                 else if (id == PALETTE) minecraft.setScreen(new PaletteScreen(WandScreen.this, menu, inventory));
                 else if (minecraft.gameMode != null) minecraft.gameMode.handleInventoryButtonClick(menu.containerId, id);
             }, DEFAULT_NARRATION);
@@ -361,7 +364,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             int iconSpace = plane ? iconSize + 1 : 0;
             int availableWidth = width - 2 * LABEL_INSET - iconSpace;
             int availableHeight = height - 2 * LABEL_INSET;
-            float scale = Math.min(1F, Math.min((float) availableWidth / textWidth,
+            float scale = fixedScale ? 1F : Math.min(1F, Math.min((float) availableWidth / textWidth,
                 (float) availableHeight / textBounds.height()));
             int groupWidth = iconSpace + Math.round(textWidth * scale);
             int start = x + (width - groupWidth + 1) / 2;

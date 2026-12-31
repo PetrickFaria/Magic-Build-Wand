@@ -16,7 +16,7 @@ import java.util.ArrayList;
 final class WandMenu extends AbstractContainerMenu {
     static final int HOLLOW = 13, SOLID = 14, LESS = 15, MORE = 16, REPAIR = 17, UNDO = 18, CANCEL = 19;
     static final int FULL = 20, UPPER = 21, LOWER = 22;
-    static final int FIRST_NEW_FORMAT = 23, LAST_NEW_FORMAT = 25, TIPS = 26, PREVIEW_INFO = 27, CYCLE_EXTENT = 28;
+    static final int FIRST_NEW_FORMAT = 23, LAST_NEW_FORMAT = 25, TIPS = 26, CYCLE_EXTENT = 28;
     private static final int TOOL_COUNT = WandTools.COUNT;
     private static final int HOTBAR_START = TOOL_COUNT;
     private static final int BUSY = 1, UNDOING = 2, WAND_IN_USE = 4;
@@ -148,12 +148,7 @@ final class WandMenu extends AbstractContainerMenu {
         ShapeMode mode = WandSettings.read(wand()).mode();
         if (id >= FULL && id <= LOWER && (!mode.extent() || mode == ShapeMode.PYRAMID && id == FULL)) return false;
         if (id == TIPS && !mode.star() || id == CYCLE_EXTENT && mode != ShapeMode.STAR_3D) return false;
-        if (id == PREVIEW_INFO) {
-            boolean enabled = !WandItem.previewInfo(wand());
-            WandItem.updateData(wand(), tag -> tag.putBoolean("PreviewInfo", enabled));
-            syncWand(serverPlayer);
-            return true;
-        }
+        if (id == 27) return false;
         if (id == CANCEL) {
             if (!busy()) return false;
             WandServer.cancel(serverPlayer);
@@ -213,26 +208,24 @@ final class WandMenu extends AbstractContainerMenu {
         syncWand(player);
     }
 
-    void savePalette(ServerPlayer player, boolean enabled, int[] references, int[] weights) {
-        if (!stillValid(player)) return;
+    boolean savePalette(ServerPlayer player, boolean enabled, int[] references, int[] weights) {
+        if (!stillValid(player)) return false;
         var previous = MaterialPalette.read(wand(), player.level().registryAccess());
         var entries = new ArrayList<MaterialPalette.Entry>(MaterialPalette.SIZE);
         for (int i = 0; i < MaterialPalette.SIZE; i++) {
             int ref = references[i], weight = weights[i];
-            if (ref < -1 || ref >= MaterialPalette.SIZE + Inventory.INVENTORY_SIZE || weight > 100
-                || ref == -1 && weight != 0) return;
+            if (ref < -1 || ref >= MaterialPalette.SIZE + Inventory.INVENTORY_SIZE || weight < 0 || weight > 100
+                || ref == -1 && weight != 0) return false;
             ItemStack stack = ref == -1 ? ItemStack.EMPTY : ref < MaterialPalette.SIZE ? previous.entry(ref).stack()
                 : inventory.getItem(ref - MaterialPalette.SIZE);
-            if (ref >= 0 && !MaterialPalette.accepts(stack, player.level())) {
-                player.displayClientMessage(BuildWand.tr("palette_inventory_changed"), true);
-                return;
-            }
+            if (ref >= 0 && !MaterialPalette.accepts(stack, player.level())) return false;
             entries.add(new MaterialPalette.Entry(stack.isEmpty() ? ItemStack.EMPTY : Materials.one(stack), weight));
         }
         var palette = new MaterialPalette(enabled, entries);
-        if (enabled && !palette.valid(player.level())) return;
+        if (enabled && !palette.valid(player.level())) return false;
         palette.write(wand(), player.level().registryAccess());
         syncWand(player);
+        return true;
     }
 
     private void syncWand(ServerPlayer player) {

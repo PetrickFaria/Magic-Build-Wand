@@ -85,6 +85,9 @@ public final class WandGameTests {
         });
         event.register(Registries.TEST_FUNCTION, registry -> {
             registry.register(BuildWand.id("new_shape_geometry"), WandGameTests::newShapeGeometry);
+            registry.register(BuildWand.id("star_large_radius_profiles"), WandGameTests::starLargeRadiusProfiles);
+            registry.register(BuildWand.id("palette_spatial_distribution"), WandGameTests::paletteSpatialDistribution);
+            registry.register(BuildWand.id("refusal_keeps_first_point"), WandGameTests::refusalKeepsFirstPoint);
             registry.register(BuildWand.id("large_star_palette"), WandGameTests::largeStarPalette);
             registry.register(BuildWand.id("palette_preview_survival_and_undo"), WandGameTests::palettePreviewSurvivalAndUndo);
             registry.register(BuildWand.id("palette_creative_replace_and_destroy_filter"), WandGameTests::paletteCreativeReplaceAndDestroyFilter);
@@ -271,6 +274,156 @@ public final class WandGameTests {
         test.succeed();
     }
 
+    public static void starLargeRadiusProfiles(GameTestHelper test) {
+        BlockPos origin = new BlockPos(6900, 120, 3500);
+        var level = test.getLevel();
+        for (int radius : new int[]{25, 75, 125, 150, 180, 400}) {
+            for (int tips : new int[]{4, 5, 6, 8}) {
+                var star = new StarShape(tips, radius, true);
+                int depth = StarShape.halfDepth(radius);
+                require(star.extent(0, radius, radius, depth) == 0
+                    && star.extent(0, radius + 1, radius, depth) < 0, "exact outer tip at " + radius);
+                require(star.extent(0, 0, radius, depth) == depth, "depth scales at " + radius);
+                verifyStarOutline(star, radius);
+                for (int plane : new int[]{1, 2, 4}) {
+                    BlockPos edge = plane == 4 ? origin.south(radius) : origin.east(radius);
+                    var aim = new BlockHitResult(Vec3.atCenterOf(edge), Direction.UP, edge, false);
+                    for (boolean hollow : new boolean[]{false, true}) {
+                        var planar = new WandSettings(Operation.PLACE, ShapeMode.STAR_2D, plane, hollow, 1, Extension.FULL, tips);
+                        var volume = new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, plane, hollow, 1, Extension.FULL, tips);
+                        require(Selection.radius(volume, edge.subtract(origin)) == radius, "radius is not capped");
+                        var footprint = Selection.footprint(level, volume, origin, edge);
+                        if (radius > 180) continue;
+                        for (int u = -radius; u <= radius; u += 3) {
+                            for (int v = -radius; v <= radius; v += 5) {
+                                int outer = star.extent(u, v, radius, depth);
+                                if (outer < 0) continue;
+                                var top = starOffset(plane, u, v, outer);
+                                var reflected = starOffset(plane, u, v, -outer);
+                                require(footprint.includesOffset(top.getX(), top.getY(), top.getZ())
+                                    && footprint.includesOffset(reflected.getX(), reflected.getY(), reflected.getZ()),
+                                    "both tapered faces contain their boundary voxel");
+                            }
+                        }
+                        if (radius != 25) continue;
+                        var center = geometry(level, origin, aim, planar);
+                        var sculpture = geometry(level, origin, aim, volume);
+                        require(connected(center) && connected(sculpture), "face-connected star for each plane and fill");
+                        for (var pos : sculpture) require(footprint.includesOffset(pos.getX(), pos.getY(), pos.getZ()),
+                            "column iterator includes only geometry voxels");
+                    }
+                }
+            }
+        }
+        test.succeed();
+    }
+
+    private static BlockPos starOffset(int plane, int u, int v, int w) {
+        return switch (plane) {
+            case 2 -> new BlockPos(u, v, w);
+            case 4 -> new BlockPos(w, v, u);
+            default -> new BlockPos(u, w, -v);
+        };
+    }
+
+    private static void verifyStarOutline(StarShape star, int radius) {
+        int width = radius * 2 + 1;
+        var outline = new java.util.BitSet(width * width);
+        for (int v = -radius; v <= radius; v++) {
+            for (int u = -radius; u <= radius; u++) {
+                if (star.includes(u, v, 0, radius, 0, true)) outline.set((v + radius) * width + u + radius);
+            }
+        }
+        var pending = new it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue();
+        pending.enqueue(outline.nextSetBit(0));
+        outline.clear(outline.nextSetBit(0));
+        while (!pending.isEmpty()) {
+            int pos = pending.dequeueInt();
+            int x = pos % width;
+            if (pos >= width) visitOutline(outline, pending, pos - width);
+            if (pos + width < width * width) visitOutline(outline, pending, pos + width);
+            if (x > 0) visitOutline(outline, pending, pos - 1);
+            if (x + 1 < width) visitOutline(outline, pending, pos + 1);
+        }
+        require(outline.isEmpty(), "connected outline at radius " + radius);
+    }
+
+    private static void visitOutline(java.util.BitSet outline, it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue pending, int pos) {
+        if (outline.get(pos)) {
+            outline.clear(pos);
+            pending.enqueue(pos);
+        }
+    }
+
+    public static void paletteSpatialDistribution(GameTestHelper test) {
+        var palette = new MaterialPalette(true, List.of(
+            new MaterialPalette.Entry(new ItemStack(Items.GLASS), 50),
+            new MaterialPalette.Entry(new ItemStack(Items.STONE), 30),
+            new MaterialPalette.Entry(new ItemStack(Items.BRICKS), 20)));
+        var origin = new BlockPos(-2080, 160, 2120);
+        var target = origin.offset(127, 1, 127);
+        var hit = new BlockHitResult(Vec3.atCenterOf(target), Direction.UP, target, false);
+        var settings = new WandSettings(Operation.PLACE, ShapeMode.FILL, 1, false, 1, Extension.FULL);
+        var first = palette.assignment(origin, hit, settings, Direction.NORTH);
+        var replay = palette.assignment(origin, hit, settings, Direction.EAST);
+        var locations = new it.unimi.dsi.fastutil.longs.LongArrayList();
+        for (BlockPos pos : BlockPos.betweenClosed(origin, target)) {
+            locations.add(pos.asLong());
+            first.add(pos.asLong());
+            replay.add(pos.asLong());
+        }
+        first.seal(palette.quotas(locations.size()));
+        replay.seal(palette.quotas(locations.size()));
+        var entries = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+        int[] used = new int[3];
+        for (long pos : locations) {
+            int material = first.next(pos);
+            require(material == replay.next(pos), "identical preview and batch ranking regardless of view");
+            entries.put(pos, material);
+            used[material]++;
+        }
+        require(java.util.Arrays.equals(used, palette.quotas(locations.size())), "exact independent layout quotas");
+        for (var offset : List.of(new BlockPos(1, 0, 0), new BlockPos(0, 0, 1), new BlockPos(1, 0, 1), new BlockPos(0, 1, 0))) {
+            int same = 0, adjacent = 0;
+            for (long pos : locations) {
+                long neighbor = BlockPos.of(pos).offset(offset).asLong();
+                if (!entries.containsKey(neighbor)) continue;
+                adjacent++;
+                if (entries.get(pos) == entries.get(neighbor)) same++;
+            }
+            require(Math.abs((double) same / adjacent - 0.38) < 0.025, "no axis, diagonal or depth correlation " + offset);
+        }
+        test.succeed();
+    }
+
+    public static void refusalKeepsFirstPoint(GameTestHelper test) {
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        settings(player, Operation.PLACE, ShapeMode.FILL);
+        var wand = player.getMainHandItem();
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
+        test.setBlock(BASE, Blocks.STONE);
+        test.setBlock(BASE.east(), Blocks.STONE);
+        test.setBlock(BASE.east(2), Blocks.STONE);
+        BlockPos first = test.absolutePos(BASE), end = test.absolutePos(BASE.east(2));
+        var hit = new BlockHitResult(Vec3.atCenterOf(end).add(0, 0.5, 0), Direction.UP, end, false);
+        player.setPos(end.getX() + 0.5, end.getY() + 1.1, end.getZ() + 0.5);
+        var scan = preview(player, WandSettings.read(wand), first, hit, change -> {});
+        require("preview_no_space".equals(scan.refusal()), "reports an occupied selection before confirmation");
+        select(player, first, end);
+        test.startSequence().thenWaitUntil(() -> require(!WandServer.busy(player), "occupied plan was refused"))
+            .thenExecute(() -> {
+                require("buildwand.already_full".equals(player.lastMessage), "refusal reports the reason");
+                require(first.equals(WandItem.Anchor.get(wand, player.level()).pos()), "refusal retains first point");
+                test.setBlock(BASE.east(), Blocks.AIR);
+                clickAbsolute(player, end, Direction.UP);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "adjusted selection finished"))
+            .thenExecute(() -> {
+                test.assertBlockPresent(Blocks.GLASS, BASE.east());
+                require(WandItem.Anchor.get(wand, player.level()) == null, "successful confirmation clears the point");
+            }).thenSucceed();
+    }
+
     private static boolean connected(Set<BlockPos> positions) {
         var left = new HashSet<>(positions);
         var pending = new java.util.ArrayDeque<BlockPos>();
@@ -356,14 +509,14 @@ public final class WandGameTests {
         var anchor = WandItem.Anchor.get(wand, level);
         var menu = new WandMenu(5, player.getInventory(), 0, true);
         player.containerMenu = menu;
-        editWithPoint(player, menu, WandMenu.PREVIEW_INFO, anchor);
         var refs = new int[9];
         java.util.Arrays.fill(refs, -1);
         refs[0] = 0;
         refs[1] = MaterialPalette.SIZE + 10;
         var weights = new int[9];
         weights[0] = weights[1] = 50;
-        menu.savePalette(player, true, refs, weights);
+        require(!menu.savePalette(player, true, refs, new int[9]), "incomplete totals cannot activate the palette");
+        require(menu.savePalette(player, true, refs, weights), "valid palette saved");
         require(anchor.equals(WandItem.Anchor.get(wand, level)) && player.getInventory().getItem(10).getCount() == 2,
             "palette edits preserve the anchor and source stacks");
         player.doCloseContainer();
@@ -1873,7 +2026,7 @@ public final class WandGameTests {
             "recalculated the solid upper hemisphere from the same center");
 
         clickAbsolute(player, edge, Direction.SOUTH);
-        require(WandServer.busy(player) && WandItem.Anchor.get(stack, level) == null, "confirmed using the original center");
+        require(WandServer.busy(player) && original.equals(WandItem.Anchor.get(stack, level)), "confirmed using the original center");
         require(otherPoint.equals(WandItem.Anchor.get(other.getMainHandItem(), level)), "confirmation left the other player's point");
         var otherMenu = new WandMenu(3, other.getInventory(), 0, true);
         other.containerMenu = otherMenu;
@@ -1924,7 +2077,7 @@ public final class WandGameTests {
         require(WandItem.Anchor.get(wand, player.level()) == null, "dimension transition clears a saved point");
         click(test, player, BASE, Direction.UP);
         click(test, player, BASE.east(2), Direction.UP);
-        require(WandItem.Anchor.get(wand, player.level()) == null && WandServer.busy(player), "confirmed selection is active");
+        require(WandItem.Anchor.get(wand, player.level()) != null && WandServer.busy(player), "confirmed selection is active");
         WandServer.cancelSelection(player);
         require(WandServer.busy(player), "air click leaves the confirmed operation active");
         test.runAtTickTime(12, () -> {

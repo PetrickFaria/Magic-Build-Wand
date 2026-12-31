@@ -56,6 +56,10 @@ final class WandClient {
             (graphics, deltaTracker) -> WandPreview.hud(graphics));
     }
 
+    static void paletteRejected(int menuId) {
+        if (Minecraft.getInstance().screen instanceof PaletteScreen screen) screen.rejected(menuId);
+    }
+
     @SubscribeEvent public static void frameSetup(FrameGraphSetupEvent event) {
         previewFrustum = event.getFrustum();
     }

@@ -47,10 +47,6 @@ final class WandItem extends Item {
         CustomData.update(DataComponents.CUSTOM_DATA, stack, update);
     }
 
-    static boolean previewInfo(ItemStack stack) {
-        return data(stack).getBooleanOr("PreviewInfo", true);
-    }
-
     static int wear(ItemStack stack) {
         CompoundTag tag = data(stack);
         WandItem item = (WandItem) stack.getItem();

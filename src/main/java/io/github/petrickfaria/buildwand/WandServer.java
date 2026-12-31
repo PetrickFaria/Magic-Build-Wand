@@ -88,6 +88,10 @@ final class WandServer {
         if (!(wand.getItem() instanceof WandItem tier) || !canBuild(player)
             || player.containerMenu != player.inventoryMenu || !reachable(player, hit.getBlockPos())) return;
         if (!canQueue(player)) return;
+        if (!inWorld(player.level(), hit.getBlockPos())) {
+            say(player, "preview_outside_world");
+            return;
+        }
         if (!player.isCreative() && WandItem.remaining(wand) == 0) {
             say(player, "depleted");
             return;
@@ -107,8 +111,9 @@ final class WandServer {
         MaterialPalette palette = MaterialPalette.active(player, wand, settings.operation());
         ItemStack material = settings.operation() == Operation.DESTROY || palette.enabled() ? ItemStack.EMPTY
             : Materials.choose(player, level.getBlockState(hit.getBlockPos()), settings.operation());
-        if (settings.operation() != Operation.DESTROY && !palette.enabled() && !Materials.validMaterial(material)) {
-            say(player, "invalid_material");
+        String problem = Materials.selectionProblem(player, settings.operation(), material, palette);
+        if (problem != null) {
+            say(player, problem);
             return;
         }
         if (settings.operation() != Operation.PLACE) {
@@ -116,9 +121,7 @@ final class WandServer {
             tools.recover(player.getInventory());
             if (settings.operation() == Operation.DESTROY) tools.takeTools(player.getInventory());
         }
-        WandItem.Anchor.clear(wand);
-        BlockPos first = anchor == null ? hit.getBlockPos() : anchor.pos();
-        enqueue(new Build(player, wand, tier.capacity, settings, material, palette, first, hit));
+        enqueue(new Build(player, wand, tier.capacity, settings, material, palette, anchor, hit));
     }
 
     private static boolean reachable(ServerPlayer player, BlockPos pos) {
@@ -381,11 +384,12 @@ final class WandServer {
         final Materials.Orientation orientation;
         Iterator<BlockPos> positions;
         final MaterialPalette palette;
-        final BlockPos origin;
+        final WandItem.Anchor anchor;
         final LongArrayList planned;
         final int[] missing;
         final int[] remainingMaterials;
-        MaterialPalette.Assignment assignment;
+        final MaterialPalette.Assignment assignment;
+        boolean palettePlanned;
         int target;
         final int selectionBound;
         BlockPos pendingPos;
@@ -395,9 +399,11 @@ final class WandServer {
         int empty;
         int failed;
         int processed;
+        boolean usableTool;
+        boolean modifiableTarget;
 
         Build(ServerPlayer player, ItemStack wand, int capacity, WandSettings settings, ItemStack material,
-              MaterialPalette palette, BlockPos first, BlockHitResult hit) {
+              MaterialPalette palette, WandItem.Anchor anchor, BlockHitResult hit) {
             super(player, new History(player.level(), player.isCreative(), material, palette));
             this.id = history.id;
             this.originalWand = wand;
@@ -405,7 +411,8 @@ final class WandServer {
             this.settings = settings;
             this.material = material;
             this.palette = palette;
-            this.origin = first;
+            this.anchor = anchor;
+            BlockPos first = anchor == null ? hit.getBlockPos() : anchor.pos();
             this.planned = palette.enabled() ? new LongArrayList() : null;
             this.missing = new int[palette.entries().size()];
             this.remainingMaterials = history.creative ? new int[missing.length] : palette.available(player);
@@ -413,6 +420,7 @@ final class WandServer {
                 ? Materials.destructionFilter(player.getOffhandItem()) : null;
             this.hit = hit;
             this.orientation = Materials.Orientation.capture(player);
+            assignment = planned == null ? null : palette.assignment(first, hit, settings, orientation.horizontal());
             positions = Selection.positions(history.level, settings, first, hit, orientation.horizontal(), null, chunks::ready);
             int budget = Materials.batchLimit(player, wand, capacity, material);
             this.selectionBound = settings.mode() == ShapeMode.AREA ? -1
@@ -474,14 +482,14 @@ final class WandServer {
                     pendingPos = null;
                     if (checked < Integer.MAX_VALUE) checked++;
                     if (invalid < Integer.MAX_VALUE) invalid++;
-                    if (assignment != null) assignment.next();
+                    if (palettePlanned) assignment.next(pos.asLong());
                     continue;
                 }
                 if (!chunks.ready(pos)) return chunks.timedOut() ? Stop.CHUNK_TIMEOUT : null;
                 pendingPos = null;
                 if (checked < Integer.MAX_VALUE) checked++;
                 BlockState before = history.level.getBlockState(pos);
-                int entry = assignment == null ? -1 : assignment.next();
+                int entry = palettePlanned ? assignment.next(pos.asLong()) : -1;
                 if (!Materials.canTarget(settings.operation(), before, destructionFilter)) {
                     if (!before.isAir() && occupied < Integer.MAX_VALUE) occupied++;
                     else if (invalid < Integer.MAX_VALUE) invalid++;
@@ -489,12 +497,14 @@ final class WandServer {
                 }
                 if (before.isAir() && empty < Integer.MAX_VALUE) empty++;
 
+                modifiableTarget = true;
                 Stop stop = exhausted(capacity, processed, durabilityBudget(wand));
                 if (stop != null) return stop;
                 if (planning()) {
                     if (tools != null && (before.getDestroySpeed(history.level, pos) < 0
                         || Materials.tool(tools, before, history.level, pos) < 0)) continue;
                     planned.add(pos.asLong());
+                    assignment.add(pos.asLong());
                     if (planned.size() >= Math.min(capacity, durabilityBudget(wand))) return beginPalette();
                     continue;
                 }
@@ -513,11 +523,12 @@ final class WandServer {
             return pendingPos != null || positions.hasNext() || planning() ? null : scanComplete();
         }
 
-        private boolean planning() { return planned != null && assignment == null; }
+        private boolean planning() { return planned != null && !palettePlanned; }
 
         private Stop beginPalette() {
             if (planned.isEmpty()) return scanComplete();
-            assignment = palette.assign(planned.size(), origin, settings);
+            assignment.seal(palette.quotas(planned.size()));
+            palettePlanned = true;
             target = planned.size();
             positions = planned.longStream().mapToObj(BlockPos::of).iterator();
             checked = occupied = invalid = empty = failed = 0;
@@ -545,6 +556,7 @@ final class WandServer {
 
             int slot = destroy && !history.creative ? Materials.tool(tools, before, level, pos) : -1;
             if (destroy && !history.creative && slot < 0) return false;
+            usableTool = true;
             ItemStack tool = slot >= 0 ? tools.getItem(slot) : ItemStack.EMPTY;
             boolean water = history.water != null;
             var context = place && !water ? Materials.context(player, pos, hit, Materials.one(material), orientation) : null;
@@ -580,7 +592,9 @@ final class WandServer {
             history.add(pos, before, placed, bundle, drops.experience(), entry);
             if (water && placed.is(Blocks.WATER) && placed.getFluidState().isSource()) history.water.addSource(pos);
             // Keep the committed change even if a tool or mod callback fails during compensation.
-            processed++;
+            if (processed++ == 0 && anchor != null && anchor.equals(WandItem.Anchor.get(wand, level))) {
+                WandItem.Anchor.clear(wand);
+            }
             invalidate(level, pos, history);
             if (!history.creative) {
                 if (place) {
@@ -619,8 +633,8 @@ final class WandServer {
                 history.undoCursor = history.positions.size() - 1;
                 remember(player, history);
             } else history.releaseWater();
-            String key = stop != Stop.COMPLETE ? stop.message
-                : failed > 0 ? "completed_with_failures" : processed == 0 ? "nothing" : stop.message;
+            String key = stop != Stop.COMPLETE ? stop.message : processed == 0 ? refusal()
+                : failed > 0 ? "completed_with_failures" : stop.message;
             var result = BuildWand.tr(key, processed, (long) invalid + occupied, failed);
             player.displayClientMessage(result, true);
             if (player.containerMenu instanceof WandMenu) player.sendSystemMessage(result);
@@ -628,6 +642,15 @@ final class WandServer {
                 if (missing[i] > 0) player.sendSystemMessage(BuildWand.tr("palette_shortage",
                     palette.entry(i).stack().getHoverName(), missing[i]));
             }
+        }
+
+        private String refusal() {
+            for (int shortage : missing) if (shortage > 0) return "preview_no_material";
+            if (modifiableTarget && !history.creative && settings.operation() != Operation.PLACE && !usableTool) {
+                return "preview_no_tool";
+            }
+            if (!modifiableTarget && settings.operation() != Operation.PLACE) return "preview_no_targets";
+            return !modifiableTarget && occupied > 0 ? "preview_no_space" : "preview_no_valid_change";
         }
     }
 

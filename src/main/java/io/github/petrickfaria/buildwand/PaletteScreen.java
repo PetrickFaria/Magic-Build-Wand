@@ -18,11 +18,11 @@ final class PaletteScreen extends Screen {
     private final ItemStack[] items = new ItemStack[MaterialPalette.SIZE];
     private final int[] references = new int[MaterialPalette.SIZE];
     private final int[] weights = new int[MaterialPalette.SIZE];
-    private Button apply;
     private Button toggle;
     private int x, y;
     private int selected = -1;
     private boolean enabled;
+    private boolean rejected, saving;
 
     PaletteScreen(WandScreen parent, WandMenu menu, Inventory inventory) {
         super(BuildWand.tr("palette"));
@@ -52,16 +52,24 @@ final class PaletteScreen extends Screen {
             field.setResponder(value -> weights[index] = value.isEmpty() ? 0 : Integer.parseInt(value));
             addRenderableWidget(field);
         }
-        toggle = addRenderableWidget(Button.builder(BuildWand.tr("palette_disabled"), b -> enabled = !enabled)
-            .bounds(x + 7, y + 182, 65, 19).build());
-        apply = addRenderableWidget(Button.builder(BuildWand.tr("palette_apply"), b -> {
+        toggle = addRenderableWidget(Button.builder(BuildWand.tr("palette_disabled"), b -> {
+            enabled = !enabled;
+            rejected = false;
+        }).bounds(x + 7, y + 182, 97, 19).build());
+        addRenderableWidget(Button.builder(BuildWand.tr("palette_finish"), b -> {
+            if (saving || enabled && total() != 100) return;
             int[] saved = weights.clone();
             for (int i = 0; i < saved.length; i++) if (references[i] < 0) saved[i] = 0;
+            rejected = false;
+            saving = true;
             WandNetwork.savePalette(menu.containerId, enabled, references, saved);
-            onClose();
-        }).bounds(x + 74, y + 182, 64, 19).build());
-        addRenderableWidget(Button.builder(BuildWand.tr("back"), b -> onClose())
-            .bounds(x + 140, y + 182, 65, 19).build());
+        }).bounds(x + 108, y + 182, 97, 19).build());
+    }
+
+    void rejected(int menuId) {
+        if (menuId != menu.containerId) return;
+        saving = false;
+        rejected = true;
     }
 
     private int entryX(int i) { return x + 12 + i % 3 * 64; }
@@ -119,14 +127,20 @@ final class PaletteScreen extends Screen {
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float tick) {
         int total = total();
-        toggle.active = enabled || total == 100;
+        toggle.active = !saving;
         toggle.setMessage(BuildWand.tr(enabled ? "palette_enabled" : "palette_disabled"));
-        apply.active = !enabled || total == 100;
         super.render(graphics, mouseX, mouseY, tick);
+        if (enabled) {
+            int left = toggle.getX(), top = toggle.getY();
+            graphics.renderOutline(left + 1, top + 1, toggle.getWidth() - 2, toggle.getHeight() - 2, 0xFFB9DAA5);
+            graphics.renderOutline(left + 2, top + 2, toggle.getWidth() - 4, toggle.getHeight() - 4, 0x805DA345);
+        }
         graphics.drawCenteredString(font, title, x + WIDTH / 2, y + 7, 0xFFFFFFFF);
         graphics.drawCenteredString(font, BuildWand.tr("palette_hint"), x + WIDTH / 2, y + 19, 0xFFFFFFFF);
-        graphics.drawCenteredString(font, BuildWand.tr("palette_total", total), x + WIDTH / 2, y + 207,
-            total == 100 ? 0xFFA5E395 : 0xFFFFBD7A);
+        String status = rejected ? "palette_inventory_changed" : enabled && total != 100
+            ? "palette_invalid_total" : "palette_total";
+        graphics.drawCenteredString(font, BuildWand.tr(status, total), x + WIDTH / 2, y + 207,
+            rejected || enabled && total != 100 ? 0xFFFF8585 : total == 100 ? 0xFFA5E395 : 0xFFFFFFFF);
         ItemStack tooltip = ItemStack.EMPTY;
         for (int i = 0; i < items.length; i++) {
             slot(graphics, entryX(i), entryY(i), items[i], selected == i);

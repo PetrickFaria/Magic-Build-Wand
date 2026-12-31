@@ -44,9 +44,8 @@ final class PreviewPlan {
     final int[] missing;
     private final int[] remaining;
     private final LongArrayList candidates;
-    private final BlockPos origin;
-    private final WandSettings settings;
-    private MaterialPalette.Assignment assignment;
+    private final MaterialPalette.Assignment assignment;
+    private boolean palettePlanned;
     private int paletteIndex;
     boolean paletteWaitingForChunks;
     private BlockPos minimum;
@@ -71,6 +70,9 @@ final class PreviewPlan {
     private AABB playerBounds;
     long selected;
     long eligible;
+    long targets;
+    long withoutTool;
+    boolean worldClipped;
     int processable;
     boolean done;
 
@@ -81,8 +83,6 @@ final class PreviewPlan {
         this.hit = hit;
         this.orientation = orientation;
         this.material = material;
-        this.origin = origin;
-        this.settings = settings;
         this.limit = limit;
         this.contextualPlacement = contextualPlacement;
         operation = settings.operation();
@@ -97,6 +97,7 @@ final class PreviewPlan {
         missing = new int[available.length];
         remaining = available.clone();
         candidates = palette.enabled() ? new LongArrayList() : null;
+        assignment = candidates == null ? null : palette.assignment(origin, hit, settings, orientation.horizontal());
         playerBounds = player.getBoundingBox();
         filter = operation == Operation.DESTROY ? Materials.destructionFilter(player.getOffhandItem()) : null;
         positions = Selection.positions(level, settings, origin, hit, orientation.horizontal(), this::observe);
@@ -123,11 +124,13 @@ final class PreviewPlan {
         while (budget-- > 0 && System.nanoTime() < deadline) {
             boolean hasPosition = positions.hasNext();
             if (candidates != null) {
-                if (assignment == null && (!hasPosition || candidates.size() >= limit)) {
-                    assignment = palette.assign(candidates.size(), origin, settings);
+                if (!palettePlanned && (!hasPosition || candidates.size() >= limit)) {
+                    assignment.seal(palette.quotas(candidates.size()));
+                    palettePlanned = true;
                 }
-                if (assignment != null && paletteIndex < candidates.size()) {
-                    emitPalette(BlockPos.of(candidates.getLong(paletteIndex++)), assignment.next(), emit);
+                if (palettePlanned && paletteIndex < candidates.size()) {
+                    long pos = candidates.getLong(paletteIndex++);
+                    emitPalette(BlockPos.of(pos), assignment.next(pos), emit);
                     continue;
                 }
             }
@@ -136,10 +139,14 @@ final class PreviewPlan {
                 return;
             }
             BlockPos pos = positions.next();
-            if (pos == null || level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) continue;
+            if (pos == null) continue;
+            if (level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) {
+                worldClipped = true;
+                continue;
+            }
             if (!level.isLoaded(pos)) {
                 missingChunks.add(ChunkPos.asLong(pos));
-                if (candidates != null && assignment == null && candidates.size() < limit) paletteWaitingForChunks = true;
+                if (candidates != null && !palettePlanned && candidates.size() < limit) paletteWaitingForChunks = true;
                 Selection.skipUnloadedRun(positions, pos);
                 continue;
             }
@@ -159,11 +166,17 @@ final class PreviewPlan {
             if (!Materials.canTarget(operation, before, filter)
                 || player instanceof ServerPlayer server && !WandServer.available(server, pos)) continue;
 
+            targets++;
             if (candidates != null) {
                 if (originalTools != null && (before.getDestroySpeed(level, pos) < 0
-                    || Materials.tool(originalTools, before, level, pos) < 0)) continue;
-                if (candidates.size() < limit) candidates.add(pos.asLong());
-                else {
+                    || Materials.tool(originalTools, before, level, pos) < 0)) {
+                    withoutTool++;
+                    continue;
+                }
+                if (candidates.size() < limit) {
+                    candidates.add(pos.asLong());
+                    assignment.add(pos.asLong());
+                } else {
                     BlockState after = placeMaterial(pos, palette.entry(0).stack());
                     if (after != null && after != before) {
                         eligible++;
@@ -180,7 +193,10 @@ final class PreviewPlan {
                 if (hardness < 0) continue;
                 if (scheduled) tool = Materials.tool(tools, before, level, pos);
                 scheduled &= tool >= 0;
-                if (!scheduled && Materials.tool(originalTools, before, level, pos) < 0) continue;
+                if (!scheduled && Materials.tool(originalTools, before, level, pos) < 0) {
+                    withoutTool++;
+                    continue;
+                }
             }
 
             BlockState after = null;
@@ -206,6 +222,16 @@ final class PreviewPlan {
     }
 
     boolean incomplete() { return !done || !missingChunks.isEmpty(); }
+
+    String refusal() {
+        if (processable > 0 || incomplete()) return null;
+        if (selected == 0 && worldClipped) return "preview_outside_world";
+        if (targets == 0) return operation == Operation.PLACE ? "preview_no_space" : "preview_no_targets";
+        if (targets == withoutTool) return "preview_no_tool";
+        if (eligible > 0) return operation != Operation.DESTROY && (palette.enabled() || limit == 0)
+            ? "preview_no_material" : "preview_no_tool";
+        return "preview_no_valid_change";
+    }
 
     BlockPos dimensions() {
         return minimum == null ? BlockPos.ZERO : maximum.subtract(minimum).offset(1, 1, 1);
@@ -250,7 +276,7 @@ final class PreviewPlan {
         if (level.isLoaded(pos)) observe(pos, level.getBlockState(pos));
         else {
             missingChunks.add(ChunkPos.asLong(pos));
-            if (candidates != null && assignment == null && candidates.size() < limit) paletteWaitingForChunks = true;
+            if (candidates != null && !palettePlanned && candidates.size() < limit) paletteWaitingForChunks = true;
         }
     }
 

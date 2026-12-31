@@ -9,9 +9,10 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.core.Direction;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.SplittableRandom;
 
@@ -99,30 +100,88 @@ record MaterialPalette(boolean enabled, List<MaterialPalette.Entry> entries) {
         return result;
     }
 
-    Assignment assign(int total, BlockPos origin, WandSettings settings) {
-        // Seed only with stable selection inputs, never player facing or camera position.
+    Assignment assignment(BlockPos origin, BlockHitResult hit, WandSettings settings, Direction facing) {
         long shape = settings.mode().ordinal() | (long) settings.operation().ordinal() << 4
             | (long) settings.planes() << 6 | (long) settings.tips() << 9
-            | (long) settings.extension().ordinal() << 13 | (settings.hollow() ? 1L << 15 : 0);
-        return new Assignment(quotas(total), total, origin.asLong() ^ (shape * 0x9E3779B97F4A7C15L));
+            | (long) settings.extension().ordinal() << 13 | (settings.hollow() ? 1L << 15 : 0)
+            | (long) settings.length() << 16;
+        BlockPos end = hit.getBlockPos();
+        long extent = switch (settings.mode()) {
+            case DIRECTION -> {
+                int[] cell = Selection.cell(hit, facing);
+                yield Selection.lineStep(hit.getDirection(), facing, settings.operation() == Operation.PLACE,
+                    cell[0], cell[1]).asLong();
+            }
+            case AREA -> hit.getDirection().ordinal();
+            case FILL -> end.asLong();
+            case CUBE, SPHERE, CIRCLE, SQUARE, PYRAMID, STAR_2D, STAR_3D -> Selection.voxelLimit(settings,
+                Selection.squaredRadius(settings, end.subtract(origin)));
+        };
+        if (settings.mode().star()) extent = (int) Math.sqrt(extent);
+        return new Assignment(mix(origin.asLong()) ^ mix(shape) ^ Long.rotateLeft(mix(extent), 23));
+    }
+
+    // SplitMix64's avalanche finalizer decorrelates consecutive and diagonal block coordinates.
+    private static long mix(long value) {
+        value = (value ^ (value >>> 30)) * 0xBF58476D1CE4E5B9L;
+        value = (value ^ (value >>> 27)) * 0x94D049BB133111EBL;
+        return value ^ (value >>> 31);
     }
 
     static final class Assignment {
-        private final int[] left;
+        private static final int BITS = 12;
+        private final int[] buckets = new int[1 << BITS];
+        private final int[][] boundaryQuotas = new int[buckets.length][];
         private final SplittableRandom random;
-        private int remaining;
+        private final long seed;
 
-        Assignment(int[] quotas, int total, long seed) {
-            left = Arrays.copyOf(quotas, quotas.length);
-            remaining = total;
+        private Assignment(long seed) {
+            this.seed = seed;
             random = new SplittableRandom(seed);
         }
 
-        int next() {
-            int draw = random.nextInt(remaining--);
+        private int bucket(long position) {
+            return (int) (mix(position + seed) >>> (64 - BITS));
+        }
+
+        void add(long position) {
+            buckets[bucket(position)]++;
+        }
+
+        void seal(int[] quotas) {
+            // Hash rank assigns contiguous quota ranges. Only buckets spanning a quota
+            // boundary require a second draw, so large builds need no blocking sort.
+            int entry = 0;
+            for (int bucket = 0; bucket < buckets.length; bucket++) {
+                int count = buckets[bucket];
+                if (count == 0) continue;
+                while (quotas[entry] == 0) entry++;
+                if (count <= quotas[entry]) {
+                    buckets[bucket] = -entry - 1;
+                    quotas[entry] -= count;
+                } else {
+                    int[] split = new int[quotas.length];
+                    boundaryQuotas[bucket] = split;
+                    while (count > 0) {
+                        int take = Math.min(count, quotas[entry]);
+                        count -= take;
+                        quotas[entry] -= take;
+                        split[entry] = take;
+                        if (count > 0) entry++;
+                    }
+                }
+            }
+        }
+
+        int next(long position) {
+            int bucket = bucket(position);
+            int entry = buckets[bucket];
+            if (entry < 0) return -entry - 1;
+            int draw = random.nextInt(buckets[bucket]--);
+            int[] split = boundaryQuotas[bucket];
             int index = 0;
-            while (draw >= left[index]) draw -= left[index++];
-            left[index]--;
+            while (draw >= split[index]) draw -= split[index++];
+            split[index]--;
             return index;
         }
     }

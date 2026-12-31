@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:palette_and_shapes",
+  "structure": "buildwand:empty",
+  "function": "buildwand:refusal_keeps_first_point",
+  "max_ticks": 400
+}

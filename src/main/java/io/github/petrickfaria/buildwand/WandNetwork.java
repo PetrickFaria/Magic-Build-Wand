@@ -46,17 +46,29 @@ final class WandNetwork {
         @Override public Type<PaletteEdit> type() { return TYPE; }
     }
 
+    private record PaletteRejected(int menuId) implements CustomPacketPayload {
+        private static final Type<PaletteRejected> TYPE = new Type<>(BuildWand.id("palette_rejected"));
+        private static final StreamCodec<FriendlyByteBuf, PaletteRejected> CODEC = StreamCodec.of(
+            (buffer, message) -> buffer.writeVarInt(message.menuId),
+            buffer -> new PaletteRejected(buffer.readVarInt()));
+        @Override public Type<PaletteRejected> type() { return TYPE; }
+    }
+
     static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("7");
+        var registrar = event.registrar("8");
         registrar.playToServer(Open.TYPE, StreamCodec.unit(Open.INSTANCE), (message, context) -> {
             if (context.player() instanceof ServerPlayer player) open(player);
         });
         registrar.playToServer(PaletteEdit.TYPE, PaletteEdit.CODEC, (message, context) -> {
             if (context.player() instanceof ServerPlayer player && player.containerMenu instanceof WandMenu menu
                 && menu.containerId == message.menuId) {
-                menu.savePalette(player, message.enabled, message.references, message.weights);
+                if (menu.savePalette(player, message.enabled, message.references, message.weights)) player.closeContainer();
+                else net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player,
+                    new PaletteRejected(menu.containerId));
             }
         });
+        registrar.playToClient(PaletteRejected.TYPE, PaletteRejected.CODEC, (message, context) ->
+            WandClient.paletteRejected(message.menuId));
         registrar.playToServer(CancelSelection.TYPE, StreamCodec.unit(CancelSelection.INSTANCE), (message, context) -> {
             if (context.player() instanceof ServerPlayer player) WandServer.cancelSelection(player);
         });

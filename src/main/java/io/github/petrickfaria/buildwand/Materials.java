@@ -98,6 +98,24 @@ final class Materials {
         return isWater(material) || material.getItem() instanceof BlockItem block && supported(block.getBlock().defaultBlockState());
     }
 
+    static boolean validForLevel(ItemStack material, Level level) {
+        return validMaterial(material) && (!(material.getItem() instanceof BlockItem block)
+            || block.getBlock().isEnabled(level.enabledFeatures()));
+    }
+
+    static String selectionProblem(Player player, Operation operation, ItemStack material, MaterialPalette palette) {
+        if (operation == Operation.DESTROY) return null;
+        if (!palette.enabled() && !validForLevel(material, player.level())) return "invalid_material";
+        if (player.isCreative()) return null;
+        if (palette.enabled()) {
+            for (var entry : palette.entries()) {
+                if (available(player, entry.stack()) > 0) return null;
+            }
+            return "preview_no_palette_material";
+        }
+        return available(player, material) == 0 ? "preview_no_material" : null;
+    }
+
     static int batchLimit(Player player, ItemStack wand, int capacity, ItemStack material) {
         if (player.isCreative()) return capacity;
         int limit = Math.min(capacity, WandItem.remaining(wand));

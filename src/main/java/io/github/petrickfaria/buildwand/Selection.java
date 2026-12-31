@@ -41,32 +41,53 @@ final class Selection {
                 if (settings.mode() == ShapeMode.SPHERE && settings.hollow()) {
                     yield new HollowSphere(anchor, footprint.bounds, footprint.radius, footprint.limit);
                 }
+                if (settings.mode() == ShapeMode.STAR_3D) yield new StarVolume(footprint);
                 yield new Volume(footprint);
             }
         };
     }
 
+    static boolean starBoundsClipped(Level level, WandSettings settings, BlockPos anchor, BlockPos end) {
+        return footprint(level, settings, anchor, end, false).worldClipped;
+    }
+
     static Footprint footprint(Level level, WandSettings settings, BlockPos anchor, BlockPos end) {
+        return footprint(level, settings, anchor, end, true);
+    }
+
+    private static Footprint footprint(Level level, WandSettings settings, BlockPos anchor, BlockPos end, boolean cache) {
         BlockPos delta = end.subtract(anchor);
         if (settings.mode() == ShapeMode.FILL) {
-            return new Footprint(anchor, Box.between(BlockPos.ZERO, delta).clipHeight(level, anchor), settings, 0, 0, null);
+            return new Footprint(anchor, Box.between(BlockPos.ZERO, delta).clipHeight(level, anchor), settings, 0, 0, null, false);
         }
         long limit = voxelLimit(settings, squaredRadius(settings, delta));
         int radius = (int) Math.sqrt(limit);
-        int depth = StarShape.halfDepth(radius);
-        int x = settings.mode() == ShapeMode.STAR_3D && settings.planes() == 4 ? depth : radius;
-        int y = settings.mode() == ShapeMode.STAR_3D && settings.planes() == 1 ? depth : radius;
-        int z = settings.mode() == ShapeMode.STAR_3D && settings.planes() == 2 ? depth : radius;
-        if (settings.mode() == ShapeMode.STAR_2D) {
-            x = settings.planes() == 4 ? 0 : radius;
-            y = settings.planes() == 1 ? 0 : radius;
-            z = settings.planes() == 2 ? 0 : radius;
+        StarShape star = settings.mode().star() ? new StarShape(settings.tips(), radius, cache) : null;
+        Box requested;
+        if (star == null) requested = new Box(-radius, -radius, -radius, radius, radius, radius);
+        else {
+            int u = star.horizontalExtent(radius);
+            int down = star.lowerExtent(radius);
+            int depth = settings.mode() == ShapeMode.STAR_3D ? StarShape.halfDepth(radius) : 0;
+            requested = null;
+            if ((settings.planes() & 1) != 0) requested = new Box(-u, -depth, -radius, u, depth, down);
+            if ((settings.planes() & 2) != 0) {
+                Box xy = new Box(-u, -down, -depth, u, radius, depth);
+                requested = requested == null ? xy : requested.union(xy);
+            }
+            if ((settings.planes() & 4) != 0) {
+                Box yz = new Box(-depth, -down, -u, depth, radius, u);
+                requested = requested == null ? yz : requested.union(yz);
+            }
         }
-        Box bounds = new Box(-x, -y, -z, x, y, z).clipHeight(level, anchor).clipExtension(settings.extension());
-        return new Footprint(anchor, bounds, settings, radius, limit, settings.mode().star() ? new StarShape(settings.tips(), radius, true) : null);
+        requested = requested.clipExtension(settings.extension());
+        Box bounds = requested.clipHeight(level, anchor);
+        if (star != null) bounds = bounds.clipBorder(level, anchor);
+        return new Footprint(anchor, bounds, settings, radius, limit, star, !bounds.equals(requested));
     }
 
-    record Footprint(BlockPos origin, Box bounds, WandSettings settings, int radius, long limit, StarShape star) {
+    record Footprint(BlockPos origin, Box bounds, WandSettings settings, int radius, long limit, StarShape star,
+                     boolean worldClipped) {
         boolean contains(int x, int y, int z) {
             x -= origin.getX();
             y -= origin.getY();
@@ -120,6 +141,7 @@ final class Selection {
         return switch (settings.mode()) {
             case DIRECTION -> Math.min(limit, settings.length());
             case AREA -> limit;
+            case STAR_3D -> ((StarVolume) positions).upperBound(limit);
             default -> positions instanceof HollowSphere sphere ? sphere.upperBound(limit) : ((Volume) positions).upperBound(limit);
         };
     }
@@ -127,6 +149,7 @@ final class Selection {
     static void skipUnloadedRun(Iterator<BlockPos> positions, BlockPos pos) {
         if (positions instanceof Volume volume) volume.skipUnloadedRun(pos);
         else if (positions instanceof HollowSphere sphere) sphere.skipUnloadedRun(pos);
+        else if (positions instanceof StarVolume star) star.skipUnloadedRun(pos);
     }
 
     static List<BlockPos> line(BlockHitResult hit, Direction facing, boolean place, int length) {
@@ -328,8 +351,27 @@ final class Selection {
                 x1, Math.min(y1, level.getMaxY() - origin.getY()), z1);
         }
 
+        Box union(Box other) {
+            return new Box(Math.min(x0, other.x0), Math.min(y0, other.y0), Math.min(z0, other.z0),
+                Math.max(x1, other.x1), Math.max(y1, other.y1), Math.max(z1, other.z1));
+        }
+
+        Box clipBorder(Level level, BlockPos origin) {
+            var border = level.getWorldBorder();
+            return new Box(
+                Math.max(x0, (int) Math.ceil(border.getMinX()) - origin.getX()),
+                y0,
+                Math.max(z0, (int) Math.ceil(border.getMinZ()) - origin.getZ()),
+                Math.min(x1, (int) Math.ceil(border.getMaxX()) - 1 - origin.getX()),
+                y1,
+                Math.min(z1, (int) Math.ceil(border.getMaxZ()) - 1 - origin.getZ()));
+        }
+
         long size() {
-            return (long) (x1 - x0 + 1) * Math.max(0, y1 - y0 + 1) * (z1 - z0 + 1);
+            if (x1 < x0 || y1 < y0 || z1 < z0) return 0;
+            long horizontal = ((long) x1 - x0 + 1) * ((long) z1 - z0 + 1);
+            long height = (long) y1 - y0 + 1;
+            return horizontal > Long.MAX_VALUE / height ? Long.MAX_VALUE : horizontal * height;
         }
 
         static Box between(BlockPos a, BlockPos b) {
@@ -430,6 +472,120 @@ final class Selection {
             if (square < 0) return -1;
             int root = (int) Math.sqrt(square);
             return (long) root * root > square ? root - 1 : root;
+        }
+    }
+
+    // A tapered star has one solid interval or two shell intervals per planar column.
+    private static final class StarVolume implements Iterator<BlockPos> {
+        private final Footprint footprint;
+        private final Box bounds;
+        private final int plane, radius, depth;
+        private int ring, cell, u, v;
+        private int w = 1, end, opposite = 1, outer;
+        private boolean ready;
+
+        StarVolume(Footprint footprint) {
+            this.footprint = footprint;
+            bounds = footprint.bounds;
+            plane = footprint.settings.planes();
+            radius = footprint.radius;
+            depth = StarShape.halfDepth(radius);
+            if (bounds.size() == 0) ring = radius + 1;
+        }
+
+        int upperBound(int limit) {
+            if (radius <= 16) {
+                StarVolume counter = new StarVolume(footprint);
+                int total = 0;
+                while (total < limit && counter.hasNext()) if (counter.next() != null) total++;
+                return total;
+            }
+            return (int) Math.min(limit, bounds.size());
+        }
+
+        @Override public boolean hasNext() {
+            return w <= end || ready || ring <= radius;
+        }
+
+        @Override public BlockPos next() {
+            if (!hasNext()) throw new java.util.NoSuchElementException();
+            if (w > end) {
+                if (ready) {
+                    setRun(opposite, outer);
+                    ready = false;
+                } else {
+                    nextColumn();
+                    int extent = footprint.star.extent(u, v, radius, depth);
+                    if (extent < 0) return null;
+                    int inside = footprint.settings.hollow()
+                        ? footprint.star.interiorExtent(u, v, radius, depth, extent) : -1;
+                    if (inside < 0) setRun(-extent, extent);
+                    else {
+                        setRun(-extent, -inside - 1);
+                        opposite = inside + 1;
+                        outer = extent;
+                        ready = true;
+                    }
+                }
+                if (w > end) return null;
+            }
+            int layer = w++;
+            return switch (plane) {
+                case 2 -> footprint.origin.offset(u, v, layer);
+                case 4 -> footprint.origin.offset(layer, v, u);
+                default -> footprint.origin.offset(u, layer, -v);
+            };
+        }
+
+        private void setRun(int first, int last) {
+            switch (plane) {
+                case 2 -> {
+                    w = Math.max(first, bounds.z0);
+                    end = Math.min(last, bounds.z1);
+                    if (u < bounds.x0 || u > bounds.x1 || v < bounds.y0 || v > bounds.y1) end = w - 1;
+                }
+                case 4 -> {
+                    w = Math.max(first, bounds.x0);
+                    end = Math.min(last, bounds.x1);
+                    if (u < bounds.z0 || u > bounds.z1 || v < bounds.y0 || v > bounds.y1) end = w - 1;
+                }
+                default -> {
+                    w = Math.max(first, bounds.y0);
+                    end = Math.min(last, bounds.y1);
+                    if (u < bounds.x0 || u > bounds.x1 || -v < bounds.z0 || -v > bounds.z1) end = w - 1;
+                }
+            }
+        }
+
+        private void nextColumn() {
+            if (ring == 0) {
+                u = v = 0;
+                ring++;
+                return;
+            }
+            int side = 2 * ring;
+            int offset = cell % side;
+            switch (cell / side) {
+                case 0 -> { u = -ring; v = -ring + offset; }
+                case 1 -> { u = -ring + offset; v = ring; }
+                case 2 -> { u = ring; v = ring - offset; }
+                case 3 -> { u = ring - offset; v = -ring; }
+            }
+            if (++cell == side * 4) {
+                cell = 0;
+                ring++;
+            }
+        }
+
+        void skipUnloadedRun(BlockPos pos) {
+            if (plane == 1) {
+                w = end + 1;
+                ready = false;
+            } else {
+                int origin = plane == 2 ? footprint.origin.getZ() : footprint.origin.getX();
+                int axis = plane == 2 ? pos.getZ() : pos.getX();
+                w = Math.max(w, (axis | 15) - origin + 1);
+            }
         }
     }
 
