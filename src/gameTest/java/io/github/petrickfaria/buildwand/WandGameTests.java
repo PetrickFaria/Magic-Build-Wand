@@ -371,8 +371,9 @@ public final class WandGameTests {
         ItemStack wand = wand("netherite");
         player.setItemInHand(InteractionHand.MAIN_HAND, wand);
         player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
-        BlockPos origin = test.absolutePos(BASE.above(18));
+        BlockPos origin = new BlockPos(7336, 164, 3832);
         var level = test.getLevel();
+        var chunks = loadTestChunks(level, origin.offset(-4, 0, -4), origin.offset(4, 0, 4));
         level.setBlockAndUpdate(origin, Blocks.STONE.defaultBlockState());
         var sequence = test.startSequence();
         for (int plane : new int[]{1, 2, 4}) {
@@ -394,7 +395,7 @@ public final class WandGameTests {
                     ? new BlockPos(3, 4, 0) : new BlockPos(0, 3, 0)) == 3, "2D radius only uses planar displacement");
                 select(player, origin, end);
                 require(!WandServer.busy(player) && "buildwand.preview_star_2d_distance".equals(player.lastMessage),
-                    "server and preview agree on the invalid 2D endpoint");
+                    "server and preview agree on the invalid 2D endpoint in plane " + plane + ": " + player.lastMessage);
                 require(origin.equals(WandItem.Anchor.get(wand, level).pos()), "the first point survives 2D refusal");
 
                 var volume = new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, plane, plane != 2, 1,
@@ -423,7 +424,7 @@ public final class WandGameTests {
                     level.setBlockAndUpdate(end, Blocks.AIR.defaultBlockState());
                 });
         }
-        sequence.thenSucceed();
+        sequence.thenExecute(() -> unloadTestChunks(level, chunks)).thenSucceed();
     }
 
     private static BlockPos starOffset(int plane, int u, int v, int w) {
