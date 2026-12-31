@@ -1,6 +1,6 @@
 {
   "type": "minecraft:function",
-  "environment": "buildwand:palette_and_shapes",
+  "environment": "buildwand:inclusive_radius",
   "structure": "buildwand:empty",
   "function": "buildwand:star_perpendicular_preview_and_build",
   "max_ticks": 400
