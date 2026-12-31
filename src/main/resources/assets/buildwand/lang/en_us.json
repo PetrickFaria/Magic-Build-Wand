@@ -108,6 +108,8 @@
   "buildwand.preview_no_space": "No empty spaces in this selection",
   "buildwand.preview_no_targets": "No blocks match this operation in the selection",
   "buildwand.preview_no_valid_change": "No blocks can be changed with these settings",
+  "buildwand.preview_empty_geometry": "The selection contains no valid positions",
+  "buildwand.preview_star_2d_distance": "Choose a second point with some distance along a 2D Star plane",
   "buildwand.preview_outside_world": "This selection is outside the world limits",
   "buildwand.preview_world_clip": "Only blocks within the world can be changed",
   "buildwand.preview_chunks": "Preview limited to loaded chunks"

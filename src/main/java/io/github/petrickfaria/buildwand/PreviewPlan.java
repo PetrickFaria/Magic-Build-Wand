@@ -55,6 +55,7 @@ final class PreviewPlan {
     private final boolean contextualPlacement;
     private final boolean validMaterial;
     private final boolean water;
+    private final boolean needsInPlaneDistance;
     private final BlockItemStateProperties stateProperties;
     private final Iterator<BlockPos> positions;
     private final SimpleContainer tools;
@@ -68,6 +69,7 @@ final class PreviewPlan {
     private int validationSection;
     private int validationIndex;
     private AABB playerBounds;
+    private boolean hasEmptyPosition;
     long selected;
     long eligible;
     long targets;
@@ -100,7 +102,9 @@ final class PreviewPlan {
         assignment = candidates == null ? null : palette.assignment(origin, hit, settings, orientation.horizontal());
         playerBounds = player.getBoundingBox();
         filter = operation == Operation.DESTROY ? Materials.destructionFilter(player.getOffhandItem()) : null;
-        positions = Selection.positions(level, settings, origin, hit, orientation.horizontal(), this::observe);
+        needsInPlaneDistance = Selection.needsInPlaneDistance(settings, origin, hit.getBlockPos());
+        positions = needsInPlaneDistance ? java.util.Collections.emptyIterator()
+            : Selection.positions(level, settings, origin, hit, orientation.horizontal(), this::observe);
         if (creative || operation == Operation.PLACE) {
             tools = originalTools = reserve = reserveSnapshot = null;
             toolBudget = null;
@@ -163,6 +167,7 @@ final class PreviewPlan {
             }
             BlockState before = level.getBlockState(pos);
             observe(pos, before);
+            if (place && before.isAir()) hasEmptyPosition = true;
             if (!Materials.canTarget(operation, before, filter)
                 || player instanceof ServerPlayer server && !WandServer.available(server, pos)) continue;
 
@@ -225,8 +230,12 @@ final class PreviewPlan {
 
     String refusal() {
         if (processable > 0 || incomplete()) return null;
-        if (selected == 0 && worldClipped) return "preview_outside_world";
-        if (targets == 0) return operation == Operation.PLACE ? "preview_no_space" : "preview_no_targets";
+        if (needsInPlaneDistance) return "preview_star_2d_distance";
+        if (selected == 0) return worldClipped ? "preview_outside_world" : "preview_empty_geometry";
+        if (targets == 0) {
+            if (operation != Operation.PLACE) return "preview_no_targets";
+            return hasEmptyPosition ? "preview_no_valid_change" : "preview_no_space";
+        }
         if (targets == withoutTool) return "preview_no_tool";
         if (eligible > 0) return operation != Operation.DESTROY && (palette.enabled() || limit == 0)
             ? "preview_no_material" : "preview_no_tool";

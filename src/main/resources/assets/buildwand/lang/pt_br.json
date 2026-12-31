@@ -108,6 +108,8 @@
   "buildwand.preview_no_space": "Não há espaços vazios nesta seleção",
   "buildwand.preview_no_targets": "Nenhum bloco da seleção atende à operação",
   "buildwand.preview_no_valid_change": "Nenhum bloco pode ser alterado com estas opções",
+  "buildwand.preview_empty_geometry": "A seleção não contém posições válidas",
+  "buildwand.preview_star_2d_distance": "Marque o segundo ponto a alguma distância no plano da Estrela 2D",
   "buildwand.preview_outside_world": "A seleção está fora dos limites do mundo",
   "buildwand.preview_world_clip": "Somente os blocos dentro dos limites do mundo podem ser alterados",
   "buildwand.preview_chunks": "Prévia limitada aos chunks carregados"

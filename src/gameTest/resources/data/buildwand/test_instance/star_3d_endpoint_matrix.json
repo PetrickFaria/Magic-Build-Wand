@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:function",
+  "environment": "buildwand:palette_and_shapes",
+  "structure": "buildwand:empty",
+  "function": "buildwand:star_3d_endpoint_matrix",
+  "max_ticks": 400
+}

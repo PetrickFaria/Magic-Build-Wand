@@ -201,7 +201,7 @@ final class Selection {
         int z = Math.abs(delta.getZ());
         if (settings.mode() == ShapeMode.PYRAMID) return square(Math.max(x, z));
         if (settings.mode() == ShapeMode.CUBE) return square(Math.max(x, Math.max(y, z)));
-        if (settings.mode() == ShapeMode.SPHERE) return norm(x, y, z);
+        if (settings.mode() == ShapeMode.SPHERE || settings.mode() == ShapeMode.STAR_3D) return norm(x, y, z);
         long radius = 0;
         if ((settings.planes() & 1) != 0) radius = projectedRadius(settings.mode(), x, z);
         if ((settings.planes() & 2) != 0) radius = Math.max(radius, projectedRadius(settings.mode(), x, y));
@@ -209,8 +209,13 @@ final class Selection {
         return radius;
     }
 
+    static boolean needsInPlaneDistance(WandSettings settings, BlockPos origin, BlockPos end) {
+        return settings.mode() == ShapeMode.STAR_2D && !origin.equals(end)
+            && squaredRadius(settings, end.subtract(origin)) == 0;
+    }
+
     private static long projectedRadius(ShapeMode mode, int a, int b) {
-        return (mode == ShapeMode.CIRCLE || mode.star()) ? norm(a, b, 0) : square(Math.max(a, b));
+        return (mode == ShapeMode.CIRCLE || mode == ShapeMode.STAR_2D) ? norm(a, b, 0) : square(Math.max(a, b));
     }
 
     private static long square(int value) { return (long) value * value; }

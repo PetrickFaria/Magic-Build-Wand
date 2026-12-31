@@ -149,7 +149,9 @@ final class WandPreview {
                 if (candidate != null && (placement == null || candidate.rotation() != 0)) placement = candidate;
             }
         }
-        Key key = new Key(player.level(), origin, mode.geometric() ? null : pos, radiusLimit,
+        // A zero planar radius can mean either the original block or a different block perpendicular to the plane.
+        BlockPos keyedEnd = !mode.geometric() || (mode == ShapeMode.STAR_2D && radiusLimit == 0) ? pos : null;
+        Key key = new Key(player.level(), origin, keyedEnd, radiusLimit,
             mode == ShapeMode.AREA ? target.getDirection() : null, step, placement,
             settings, limit, material, player.isCreative(), !place ? WandTools.snapshot(wand) : null,
             destroy ? Materials.destructionFilter(player.getOffhandItem()) : null, paletteKey);

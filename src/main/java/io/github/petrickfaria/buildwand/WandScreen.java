@@ -13,6 +13,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.inventory.Slot;
 
 import java.text.NumberFormat;
+import java.util.List;
 import java.util.Locale;
 
 import static io.github.petrickfaria.buildwand.WandLayout.*;
@@ -36,6 +37,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     private static final int FORMAT_WIDTH = RIGHT - CENTER - 3;
     private static final int FORMAT_Y = 54, FORMAT_HEIGHT = 14, FORMAT_STEP = FORMAT_HEIGHT + 1;
     private static final int MORE_OPTIONS = 29, PALETTE = 30;
+    private static final List<ShapeMode> ADVANCED_FORMATS = List.of(ShapeMode.PYRAMID, ShapeMode.STAR_2D, ShapeMode.STAR_3D);
     private final OptionButton[] buttons = new OptionButton[PALETTE + 1];
     private final Inventory inventory;
     private boolean moreOptions;
@@ -44,6 +46,7 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
     WandScreen(WandMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
         this.inventory = inventory;
+        moreOptions = ADVANCED_FORMATS.contains(WandSettings.read(menu.wand()).mode());
         imageWidth = WIDTH;
         imageHeight = HEIGHT;
     }
@@ -60,9 +63,8 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             addFormat(3 + mode.ordinal(), i, label(mode));
         }
         addFormat(MORE_OPTIONS, FORMAT_ORDER.size(), BuildWand.tr("more_options"));
-        for (int i = 0; i < 3; i++) {
-            var mode = ShapeMode.values()[ShapeMode.PYRAMID.ordinal() + i];
-            addFormat(WandMenu.FIRST_NEW_FORMAT + i, i, label(mode));
+        for (int i = 0; i < ADVANCED_FORMATS.size(); i++) {
+            addFormat(WandMenu.FIRST_NEW_FORMAT + i, i, label(ADVANCED_FORMATS.get(i)));
         }
         add(PALETTE, CENTER, 99, FORMAT_WIDTH, 22, BuildWand.tr("palette_first"));
         buttons[PALETTE].secondLine = BuildWand.tr("palette_second");
@@ -130,9 +132,8 @@ final class WandScreen extends AbstractContainerScreen<WandMenu> {
             buttons[mode.ordinal() + 3].selected = settings.mode() == mode;
             buttons[mode.ordinal() + 3].visible = !moreOptions;
         }
-        for (int i = 0; i < 3; i++) {
-            var mode = ShapeMode.values()[ShapeMode.PYRAMID.ordinal() + i];
-            buttons[WandMenu.FIRST_NEW_FORMAT + i].selected = settings.mode() == mode;
+        for (int i = 0; i < ADVANCED_FORMATS.size(); i++) {
+            buttons[WandMenu.FIRST_NEW_FORMAT + i].selected = settings.mode() == ADVANCED_FORMATS.get(i);
             buttons[WandMenu.FIRST_NEW_FORMAT + i].visible = moreOptions;
         }
         buttons[MORE_OPTIONS].setMessage(BuildWand.tr(moreOptions ? "back" : "more_options"));

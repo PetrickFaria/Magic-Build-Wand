@@ -86,6 +86,8 @@ public final class WandGameTests {
         event.register(Registries.TEST_FUNCTION, registry -> {
             registry.register(BuildWand.id("new_shape_geometry"), WandGameTests::newShapeGeometry);
             registry.register(BuildWand.id("star_large_radius_profiles"), WandGameTests::starLargeRadiusProfiles);
+            registry.register(BuildWand.id("star_3d_endpoint_matrix"), WandGameTests::star3DEndpointMatrix);
+            registry.register(BuildWand.id("star_perpendicular_preview_and_build"), WandGameTests::starPerpendicularPreviewAndBuild);
             registry.register(BuildWand.id("palette_spatial_distribution"), WandGameTests::paletteSpatialDistribution);
             registry.register(BuildWand.id("refusal_keeps_first_point"), WandGameTests::refusalKeepsFirstPoint);
             registry.register(BuildWand.id("large_star_palette"), WandGameTests::largeStarPalette);
@@ -316,6 +318,112 @@ public final class WandGameTests {
             }
         }
         test.succeed();
+    }
+
+    public static void star3DEndpointMatrix(GameTestHelper test) {
+        var origin = test.absolutePos(BASE.above(18));
+        var level = test.getLevel();
+        for (int plane : new int[]{1, 2, 4}) {
+            Direction inPlane = plane == 4 ? Direction.SOUTH : Direction.EAST;
+            for (int tips : new int[]{4, 5, 6, 8}) {
+                for (boolean hollow : new boolean[]{false, true}) {
+                    for (Extension extension : Extension.values()) {
+                        var settings = new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, plane, hollow, 1, extension, tips);
+                        var radiusThree = geometry(level, origin, starHit(origin.relative(inPlane, 3)), settings);
+                        var radiusFive = geometry(level, origin, starHit(origin.relative(inPlane, 5)), settings);
+                        require(!radiusThree.isEmpty() && radiusFive.size() > radiusThree.size(), "star grows with the radius");
+                        for (int x = -1; x <= 1; x++) {
+                            for (int y = -1; y <= 1; y++) {
+                                for (int z = -1; z <= 1; z++) {
+                                    int axes = Math.abs(x) + Math.abs(y) + Math.abs(z);
+                                    if (axes == 0) continue;
+                                    BlockPos delta = switch (axes) {
+                                        case 1 -> new BlockPos(5 * x, 5 * y, 5 * z);
+                                        case 2 -> new BlockPos(3 * x, (x == 0 ? 3 : 4) * y, 4 * z);
+                                        default -> new BlockPos(x, 2 * y, 2 * z);
+                                    };
+                                    int radius = axes == 3 ? 3 : 5;
+                                    var hit = starHit(origin.offset(delta));
+                                    String combination = settings + ", second point " + delta;
+                                    require(Selection.squaredRadius(settings, delta) == (long) radius * radius,
+                                        "all three axes contribute to the radius: " + combination);
+                                    require(Selection.footprint(level, settings, origin, hit.getBlockPos()).radius() == radius,
+                                        "preview and construction use the same radius: " + combination);
+                                    require(geometry(level, origin, hit, settings).equals(radius == 3 ? radiusThree : radiusFive),
+                                        "equal distances preserve the same geometry: " + combination);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        test.succeed();
+    }
+
+    private static BlockHitResult starHit(BlockPos pos) {
+        return new BlockHitResult(Vec3.atCenterOf(pos).add(0, 0.5, 0), Direction.UP, pos, false);
+    }
+
+    public static void starPerpendicularPreviewAndBuild(GameTestHelper test) {
+        var player = player(test);
+        player.setGameMode(GameType.CREATIVE);
+        ItemStack wand = wand("netherite");
+        player.setItemInHand(InteractionHand.MAIN_HAND, wand);
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.GLASS));
+        BlockPos origin = test.absolutePos(BASE.above(18));
+        var level = test.getLevel();
+        level.setBlockAndUpdate(origin, Blocks.STONE.defaultBlockState());
+        var sequence = test.startSequence();
+        for (int plane : new int[]{1, 2, 4}) {
+            Direction perpendicular = switch (plane) {
+                case 1 -> Direction.UP;
+                case 2 -> Direction.NORTH;
+                default -> Direction.EAST;
+            };
+            BlockPos end = origin.relative(perpendicular, 4);
+            var expected = new HashSet<BlockPos>();
+            sequence.thenExecute(() -> {
+                level.setBlockAndUpdate(end, Blocks.STONE.defaultBlockState());
+                var flat = new WandSettings(Operation.PLACE, ShapeMode.STAR_2D, plane, true, 1, Extension.FULL, 5);
+                flat.write(wand);
+                var planarPreview = preview(player, flat, origin, starHit(end), change -> {});
+                require("preview_star_2d_distance".equals(planarPreview.refusal()),
+                    "a perpendicular 2D endpoint explains the planar selection rule");
+                require(Selection.radius(flat, perpendicular.getAxis().isVertical()
+                    ? new BlockPos(3, 4, 0) : new BlockPos(0, 3, 0)) == 3, "2D radius only uses planar displacement");
+                select(player, origin, end);
+                require(!WandServer.busy(player) && "buildwand.preview_star_2d_distance".equals(player.lastMessage),
+                    "server and preview agree on the invalid 2D endpoint");
+                require(origin.equals(WandItem.Anchor.get(wand, level).pos()), "the first point survives 2D refusal");
+
+                var volume = new WandSettings(Operation.PLACE, ShapeMode.STAR_3D, plane, plane != 2, 1,
+                    plane == 2 ? Extension.UPPER : Extension.FULL, plane == 4 ? 8 : 5);
+                volume.write(wand);
+                var scan = preview(player, volume, origin, starHit(end), change -> {
+                    if (change.scheduled()) expected.add(change.pos());
+                });
+                require(scan.refusal() == null && !scan.incomplete() && !expected.isEmpty(),
+                    "the same endpoint previews a valid star in each plane");
+                clickAbsolute(player, end, Direction.UP);
+            }).thenWaitUntil(() -> require(!WandServer.busy(player), "the perpendicular star finished"))
+                .thenExecute(() -> {
+                    var placed = new HashSet<BlockPos>();
+                    for (BlockPos pos : BlockPos.betweenClosed(origin.offset(-4, -4, -4), origin.offset(4, 4, 4))) {
+                        if (level.getBlockState(pos).is(Blocks.GLASS)) placed.add(pos.immutable());
+                    }
+                    require(placed.equals(expected), "the server changed exactly the previewed positions");
+                    require(WandItem.Anchor.get(wand, level) == null, "successful construction closes the selection");
+                    WandServer.undo(player);
+                }).thenWaitUntil(() -> require(!WandServer.busy(player), "undo finished"))
+                .thenExecute(() -> {
+                    for (BlockPos pos : expected) require(level.getBlockState(pos).isAir(), "undo restored " + pos);
+                    require(level.getBlockState(origin).is(Blocks.STONE) && level.getBlockState(end).is(Blocks.STONE),
+                        "undo preserves both original marker blocks");
+                    level.setBlockAndUpdate(end, Blocks.AIR.defaultBlockState());
+                });
+        }
+        sequence.thenSucceed();
     }
 
     private static BlockPos starOffset(int plane, int u, int v, int w) {

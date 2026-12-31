@@ -108,6 +108,10 @@ final class WandServer {
             say(player, "anchor");
             return;
         }
+        if (anchor != null && Selection.needsInPlaneDistance(settings, anchor.pos(), hit.getBlockPos())) {
+            say(player, "preview_star_2d_distance");
+            return;
+        }
         MaterialPalette palette = MaterialPalette.active(player, wand, settings.operation());
         ItemStack material = settings.operation() == Operation.DESTROY || palette.enabled() ? ItemStack.EMPTY
             : Materials.choose(player, level.getBlockState(hit.getBlockPos()), settings.operation());
@@ -645,11 +649,17 @@ final class WandServer {
 
         private String refusal() {
             for (int shortage : missing) if (shortage > 0) return "preview_no_material";
+            if (checked == 0) {
+                if (settings.mode().star() && Selection.starBoundsClipped(history.level, settings, anchor.pos(), hit.getBlockPos())) {
+                    return "preview_outside_world";
+                }
+                return "preview_empty_geometry";
+            }
             if (modifiableTarget && !history.creative && settings.operation() != Operation.PLACE && !usableTool) {
                 return "preview_no_tool";
             }
             if (!modifiableTarget && settings.operation() != Operation.PLACE) return "preview_no_targets";
-            return !modifiableTarget && occupied > 0 ? "preview_no_space" : "preview_no_valid_change";
+            return "preview_no_valid_change";
         }
     }
 
