@@ -231,7 +231,9 @@ final class WandPreview {
         counts.add(BuildWand.tr("preview", number(plan.selected) + pending,
             number(plan.processable) + (plan.processable < scan.key.limit ? pending : "")));
         wrap(rows, counts, game, width);
-        if (!scan.key.creative && !plan.paletteWaitingForChunks) {
+        String refusal = plan.refusal();
+        boolean showCosts = !scan.key.creative && refusal == null && !plan.paletteWaitingForChunks;
+        if (showCosts) {
             var resources = new ArrayList<Component>();
             if (settings.operation() != Operation.DESTROY && !plan.palette.enabled()) {
                 int have = Materials.available(game.player, scan.key.material);
@@ -244,14 +246,13 @@ final class WandPreview {
             wrap(rows, resources, game, width);
         }
 
-        String refusal = plan.refusal();
         if (refusal != null) rows.add(colored(RED, refusal));
         else if (plan.paletteWaitingForChunks) rows.add(colored(AMBER, "preview_palette_loading"));
         else if (plan.worldClipped) rows.add(colored(AMBER, "preview_world_clip"));
         else if (plan.eligible > plan.processable) rows.add(colored(AMBER, "preview_partial"));
         else if (plan.done && plan.incomplete()) rows.add(colored(AMBER, "preview_chunks"));
 
-        if (!scan.key.creative && plan.palette.enabled() && !plan.paletteWaitingForChunks) {
+        if (showCosts && plan.palette.enabled()) {
             y = paletteRows(graphics, game, plan, y);
         }
         for (int i = rows.size() - 1; i >= 0 && y > height / 2 + 8; i--, y -= 11) {
